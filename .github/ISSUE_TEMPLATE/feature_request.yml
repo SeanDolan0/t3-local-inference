@@ -1,0 +1,18 @@
+name: Feature request
+description: Propose support for an Inference Server, Agent Harness, or workflow improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: Describe the workflow gap or friction when running local models with T3 Code.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how t3-local should behave from a user perspective.
+    validations:
+      required: true

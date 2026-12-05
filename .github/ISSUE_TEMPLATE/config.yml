@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Architecture decisions and glossary
+    url: https://github.com/SeanDolan0/t3-local-inference/blob/main/GLOSSARY.md
+    about: Canonical domain terms and ADRs for contributors.

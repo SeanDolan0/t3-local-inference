@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a bug in t3-local Proxy Daemon, Inference Server adapters, scan, sync, or doctor.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: Describe the unexpected behavior and which command or endpoint triggered it.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the command you ran and relevant config.yaml fields without secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `bun --version`, `t3-local doctor`, Inference Server used, and OS version.
+    validations:
+      required: true

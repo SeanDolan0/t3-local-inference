@@ -1,0 +1,96 @@
+# Example t3-local master configuration
+# Default location: ~/.config/t3-local/config.yaml
+
+modelsDir: ~/.local/share/models
+
+daemon:
+  host: 127.0.0.1
+  port: 11435
+  startupTimeoutMs: 120000
+  idleTimeoutMs: 900000
+  queueTimeoutMs: 30000
+  stopGraceMs: 5000
+  # preloadModel: qwen4-exl3
+
+servers:
+  llamaServer:
+    binaryPath: llama-server
+    host: 127.0.0.1
+    port: 11436
+  tabbyApi:
+    pythonPath: ~/.local/opt/exllamav3-venv/bin/python
+    entryScript: main.py
+    workingDir: ~/.local/opt/tabbyAPI
+    host: 127.0.0.1
+    port: 11437
+
+profiles:
+  qwen4-gguf:
+    server: llama-server
+    name: Qwen4 35B-A3B GGUF
+    modelPath: ~/.local/share/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+    alias: Qwen4-35B-A3B-UD-IQ4_XS
+    contextWindow: 131072
+    maxTokens: 32768
+    reasoning: true
+    toolCall: true
+    gpuLayers: 999
+    flashAttn: on
+    parallel: 1
+    threads: 12
+    cpuMoe: true
+    moeCacheMib: 5200
+    moeCacheCpuShare: 0
+    loadMode: mmap
+    lazyMode: on
+    overrideTensors:
+      - per_layer_token_embd=CPU
+    cacheRam: 4096
+    jinja: true
+    reasoningFormat: deepseek
+    temperature: 1.0
+    topP: 0.95
+    topK: 20
+    minP: 0.0
+    compat:
+      supportsDeveloperRole: false
+      supportsUsageInStreaming: true
+      supportsReasoningEffort: true
+      reasoningContentField: reasoning_content
+
+  qwen4-exl3:
+    server: tabby-api
+    name: Qwen4 35B-A3B EXL3
+    modelName: Qwen4-35B-A3B-exl3-4.17bpw
+    backend: exllamav3
+    contextWindow: 262144
+    maxTokens: 32768
+    maxSeqLen: 262144
+    cacheSize: 262144
+    cacheMode: Q8
+    maxBatchSize: 1
+    gpuSplitAuto: true
+    autosplitReserve:
+      - 96
+    cpuMoeSplitExperts: 208
+    cpuMoeThreads: 12
+    cpuMoePinnedArena: true
+    chunkSize: 2048
+    outputChunking: true
+    warmup: true
+    reasoning: true
+    toolCall: true
+    toolFormat: auto
+    disableAuth: true
+    compat:
+      supportsDeveloperRole: false
+      supportsUsageInStreaming: true
+      supportsReasoningEffort: true
+      reasoningEffortMap:
+        minimal: low
+        low: low
+        medium: high
+        high: high
+        xhigh: xhigh
+        max: xhigh
+      reasoningContentField: reasoning_content

@@ -290,6 +290,16 @@ profiles:
 `),
     ).toThrow(ConfigError);
   });
+
+  test("parses examples/config.example.yaml and expands leading ~/", async () => {
+    const examplePath = path.resolve(import.meta.dir, "../examples/config.example.yaml");
+    const cfg = await loadConfig(examplePath);
+    expect(cfg.modelsDir).toBe(path.join(os.homedir(), ".local/share/models"));
+    expect(cfg.profiles["qwen4-gguf"]?.server).toBe("llama-server");
+    expect(cfg.profiles["qwen4-gguf"]?.modelPath).toStartWith(os.homedir());
+    expect(cfg.profiles["qwen4-exl3"]?.server).toBe("tabby-api");
+    expect(cfg.servers.tabbyApi?.pythonPath).toStartWith(os.homedir());
+  });
 });
 
 describe("ProxyDaemon end-to-end with stub Inference Server seam", () => {

@@ -2,6 +2,20 @@
   "name": "t3-local",
   "version": "0.1.0",
   "description": "Local Inference Server lifecycle and Agent Harness sync for T3 Code",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SeanDolan0/t3-local-inference.git"
+  },
+  "keywords": [
+    "t3-code",
+    "llama-server",
+    "llama-cpp",
+    "tabbyapi",
+    "opencode",
+    "pi",
+    "local-llm"
+  ],
   "type": "module",
   "bin": {
     "t3-local": "src/cli.ts"
@@ -9,7 +23,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
-    "start": "bun run src/cli.ts"
+    "start": "bun run src/cli.ts",
+    "build": "bun build src/cli.ts --compile --outfile dist/t3-local"
   },
   "devDependencies": {
     "@types/bun": "latest",

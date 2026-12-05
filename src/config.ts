@@ -152,6 +152,21 @@ function asRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function expandHome(value: string): string {
+  if (value === "~") return os.homedir();
+  if (value.startsWith("~/")) return path.join(os.homedir(), value.slice(2));
+  return value;
+}
+
+function readOptionalPath(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): string | undefined {
+  const value = readOptionalString(obj, key, label);
+  return value === undefined ? undefined : expandHome(value);
+}
+
 function readOptionalString(
   obj: Record<string, unknown>,
   key: string,
@@ -386,7 +401,7 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     );
   }
 
-  const modelPath = readOptionalString(raw, "modelPath", label);
+  const modelPath = readOptionalPath(raw, "modelPath", label);
   const modelName = readOptionalString(raw, "modelName", label);
   if (server === "llama-server" && modelPath === undefined) {
     throw new ConfigError(`${label}.modelPath is required for llama-server`);
@@ -435,7 +450,7 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     minP: readOptionalNumber(raw, "minP", label),
     extraArgs: readOptionalStringArray(raw, "extraArgs", label),
     modelName,
-    modelDir: readOptionalString(raw, "modelDir", label),
+    modelDir: readOptionalPath(raw, "modelDir", label),
     backend: readOptionalString(raw, "backend", label),
     maxSeqLen: readOptionalNumber(raw, "maxSeqLen", label),
     cacheSize: readOptionalNumber(raw, "cacheSize", label),
@@ -516,7 +531,7 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
 
   const llamaServer: LlamaServerBinaryConfig = {
     binaryPath:
-      readOptionalString(llamaRaw, "binaryPath", "servers.llamaServer") ??
+      readOptionalPath(llamaRaw, "binaryPath", "servers.llamaServer") ??
       "llama-server",
     host:
       readOptionalString(llamaRaw, "host", "servers.llamaServer") ??
@@ -531,19 +546,19 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
 
   const tabbyApi: TabbyApiServerConfig = {
     pythonPath:
-      readOptionalString(tabbyRaw, "pythonPath", "servers.tabbyApi") ??
+      readOptionalPath(tabbyRaw, "pythonPath", "servers.tabbyApi") ??
       TABBY_API_DEFAULTS.pythonPath,
     entryScript:
       readOptionalString(tabbyRaw, "entryScript", "servers.tabbyApi") ??
       TABBY_API_DEFAULTS.entryScript,
     workingDir:
-      readOptionalString(tabbyRaw, "workingDir", "servers.tabbyApi") ??
+      readOptionalPath(tabbyRaw, "workingDir", "servers.tabbyApi") ??
       TABBY_API_DEFAULTS.workingDir,
     host:
       readOptionalString(tabbyRaw, "host", "servers.tabbyApi") ??
       TABBY_API_DEFAULTS.host,
     port: readPort(tabbyRaw, "port", TABBY_API_DEFAULTS.port, "servers.tabbyApi"),
-    modelDir: readOptionalString(tabbyRaw, "modelDir", "servers.tabbyApi"),
+    modelDir: readOptionalPath(tabbyRaw, "modelDir", "servers.tabbyApi"),
   };
 
   const profilesRaw = asRecord(root.profiles, "profiles");
@@ -569,7 +584,7 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
   }
 
   const modelsDir =
-    readOptionalString(root, "modelsDir", "config") ??
+    readOptionalPath(root, "modelsDir", "config") ??
     path.join(os.homedir(), ".local/share/models");
 
   return {
