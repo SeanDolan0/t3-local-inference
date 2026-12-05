@@ -7,6 +7,10 @@ export interface DaemonConfig {
   host: string;
   port: number;
   startupTimeoutMs: number;
+  idleTimeoutMs: number;
+  queueTimeoutMs: number;
+  stopGraceMs: number;
+  preloadModel?: string;
 }
 
 export interface LlamaServerBinaryConfig {
@@ -20,6 +24,7 @@ export interface LaunchProfile {
   server: InferenceServerKind;
   modelPath: string;
   alias?: string;
+  pin?: boolean;
   contextWindow?: number;
   maxTokens?: number;
   gpuLayers?: number;
@@ -185,6 +190,7 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     server,
     modelPath: readRequiredString(raw, "modelPath", label),
     alias: readOptionalString(raw, "alias", label),
+    pin: readOptionalBoolean(raw, "pin", label),
     contextWindow: readOptionalNumber(raw, "contextWindow", label),
     maxTokens: readOptionalNumber(raw, "maxTokens", label),
     gpuLayers: readOptionalNumber(raw, "gpuLayers", label),
@@ -230,10 +236,34 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
     throw new ConfigError("daemon.startupTimeoutMs must be greater than 0");
   }
 
+  const idleTimeoutMs =
+    readOptionalNumber(daemonRaw, "idleTimeoutMs", "daemon") ?? 900_000;
+  if (idleTimeoutMs < 0) {
+    throw new ConfigError("daemon.idleTimeoutMs must be 0 or greater");
+  }
+
+  const queueTimeoutMs =
+    readOptionalNumber(daemonRaw, "queueTimeoutMs", "daemon") ?? 30_000;
+  if (queueTimeoutMs <= 0) {
+    throw new ConfigError("daemon.queueTimeoutMs must be greater than 0");
+  }
+
+  const stopGraceMs =
+    readOptionalNumber(daemonRaw, "stopGraceMs", "daemon") ?? 5_000;
+  if (stopGraceMs < 0) {
+    throw new ConfigError("daemon.stopGraceMs must be 0 or greater");
+  }
+
+  const preloadModel = readOptionalString(daemonRaw, "preloadModel", "daemon");
+
   const daemon: DaemonConfig = {
     host: readOptionalString(daemonRaw, "host", "daemon") ?? "127.0.0.1",
     port: readPort(daemonRaw, "port", 11435, "daemon"),
     startupTimeoutMs,
+    idleTimeoutMs,
+    queueTimeoutMs,
+    stopGraceMs,
+    preloadModel,
   };
 
   const serversRaw =
@@ -264,6 +294,15 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
 
   if (Object.keys(profiles).length === 0) {
     throw new ConfigError("profiles must define at least one Launch Profile");
+  }
+
+  if (
+    preloadModel !== undefined &&
+    !Object.prototype.hasOwnProperty.call(profiles, preloadModel)
+  ) {
+    throw new ConfigError(
+      `daemon.preloadModel "${preloadModel}" does not match any configured Launch Profile`,
+    );
   }
 
   return {

@@ -175,6 +175,9 @@ function makeTestConfig(llamaPort: number, startupTimeoutMs = 5_000): T3LocalCon
       host: "127.0.0.1",
       port: 0,
       startupTimeoutMs,
+      idleTimeoutMs: 900_000,
+      queueTimeoutMs: 30_000,
+      stopGraceMs: 5_000,
     },
     servers: {
       llamaServer: {
