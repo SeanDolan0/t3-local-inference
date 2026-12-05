@@ -228,6 +228,9 @@ function makeTestConfig(tabbyPort: number, startupTimeoutMs = 5_000): T3LocalCon
       host: "127.0.0.1",
       port: 0,
       startupTimeoutMs,
+      idleTimeoutMs: 0,
+      queueTimeoutMs: 5_000,
+      stopGraceMs: 1_000,
     },
     servers: {
       llamaServer: {
@@ -490,7 +493,14 @@ describe("tabby-api LaunchSpec", () => {
 
   test("falls back to modelPath, server modelDir, and TABBY_API_DEFAULTS", () => {
     const config: T3LocalConfig = {
-      daemon: { host: "127.0.0.1", port: 0, startupTimeoutMs: 1_000 },
+      daemon: {
+        host: "127.0.0.1",
+        port: 0,
+        startupTimeoutMs: 1_000,
+        idleTimeoutMs: 0,
+        queueTimeoutMs: 5_000,
+        stopGraceMs: 1_000,
+      },
       servers: {
         llamaServer: {
           binaryPath: "llama-server",
@@ -523,7 +533,14 @@ describe("tabby-api LaunchSpec", () => {
     expect(spec.cwd).toBe("/opt/tabby");
 
     const defaultsOnly: T3LocalConfig = {
-      daemon: { host: "127.0.0.1", port: 0, startupTimeoutMs: 1_000 },
+      daemon: {
+        host: "127.0.0.1",
+        port: 0,
+        startupTimeoutMs: 1_000,
+        idleTimeoutMs: 0,
+        queueTimeoutMs: 5_000,
+        stopGraceMs: 1_000,
+      },
       servers: {
         llamaServer: {
           binaryPath: "llama-server",

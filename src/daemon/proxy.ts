@@ -1,7 +1,12 @@
 import type { Server } from "bun";
-import type { T3LocalConfig } from "../config.ts";
+import { ConfigError, type T3LocalConfig } from "../config.ts";
 import type { ServerSpawner } from "../adapters/inference-server.ts";
-import { InferenceStartupError, SlotCoordinator } from "./lifecycle.ts";
+import {
+  InferenceStartupError,
+  SlotCoordinator,
+  SwapQueueTimeoutError,
+  type SlotLease,
+} from "./lifecycle.ts";
 
 export interface ProxyDaemonOptions {
   config: T3LocalConfig;
@@ -13,6 +18,8 @@ export interface ProxyDaemonOptions {
 export interface ProxyDaemon {
   readonly url: string;
   readonly port: number;
+  readonly coordinator: SlotCoordinator;
+  readonly preloadPromise: Promise<void> | null;
   stop(): Promise<void>;
 }
 
@@ -72,6 +79,51 @@ function buildModelsListPayload(config: T3LocalConfig) {
   };
 }
 
+function wrapUpstreamBodyWithLease(
+  body: ReadableStream<Uint8Array>,
+  lease: SlotLease,
+  signal: AbortSignal,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+
+  const onAbort = () => {
+    lease.release();
+    void reader.cancel("Client aborted request").catch(() => {});
+  };
+
+  const cleanup = () => {
+    signal.removeEventListener("abort", onAbort);
+    lease.release();
+  };
+
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          cleanup();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        cleanup();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      cleanup();
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
 async function handleChatCompletions(
   request: Request,
   config: T3LocalConfig,
@@ -126,16 +178,38 @@ async function handleChatCompletions(
     );
   }
 
-  let baseUrl: string;
+  let lease: SlotLease;
   try {
-    const spec = await coordinator.ensureReady(profile);
-    baseUrl = spec.baseUrl;
+    lease = await coordinator.acquire(profile);
   } catch (error) {
+    if (error instanceof SwapQueueTimeoutError) {
+      return openAiErrorResponse(
+        503,
+        error.message,
+        "server_error",
+        "queue_timeout",
+      );
+    }
     const message =
       error instanceof InferenceStartupError
         ? error.message
         : `Failed to start Inference Server for '${modelId}'`;
-    return openAiErrorResponse(502, message, "server_error", "server_startup_failed");
+    return openAiErrorResponse(
+      502,
+      message,
+      "server_error",
+      "server_startup_failed",
+    );
+  }
+
+  if (request.signal.aborted) {
+    lease.release();
+    return openAiErrorResponse(
+      502,
+      "Client aborted request before upstream dispatch",
+      "server_error",
+      "client_aborted",
+    );
   }
 
   const upstreamHeaders = filterHeaders(request.headers);
@@ -144,19 +218,38 @@ async function handleChatCompletions(
   }
 
   try {
-    const upstreamResponse = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
-      method: "POST",
-      headers: upstreamHeaders,
-      body: rawBody,
-      signal: request.signal,
-    });
+    const upstreamResponse = await fetchImpl(
+      `${lease.spec.baseUrl}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: upstreamHeaders,
+        body: rawBody,
+        signal: request.signal,
+      },
+    );
 
-    return new Response(upstreamResponse.body, {
+    if (!upstreamResponse.body) {
+      lease.release();
+      return new Response(null, {
+        status: upstreamResponse.status,
+        statusText: upstreamResponse.statusText,
+        headers: filterHeaders(upstreamResponse.headers),
+      });
+    }
+
+    const wrappedBody = wrapUpstreamBodyWithLease(
+      upstreamResponse.body,
+      lease,
+      request.signal,
+    );
+
+    return new Response(wrappedBody, {
       status: upstreamResponse.status,
       statusText: upstreamResponse.statusText,
       headers: filterHeaders(upstreamResponse.headers),
     });
   } catch (error) {
+    lease.release();
     const message = error instanceof Error ? error.message : String(error);
     return openAiErrorResponse(
       502,
@@ -173,6 +266,17 @@ async function handleChatCompletions(
 export function startProxyDaemon(options: ProxyDaemonOptions): ProxyDaemon {
   const { config } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
+
+  const preloadProfile =
+    config.daemon.preloadModel !== undefined
+      ? config.profiles[config.daemon.preloadModel]
+      : undefined;
+  if (config.daemon.preloadModel !== undefined && !preloadProfile) {
+    throw new ConfigError(
+      `daemon.preloadModel "${config.daemon.preloadModel}" does not match any configured Launch Profile`,
+    );
+  }
+
   const coordinator = new SlotCoordinator({
     config,
     spawner: options.spawner,
@@ -191,8 +295,7 @@ export function startProxyDaemon(options: ProxyDaemonOptions): ProxyDaemon {
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({
           status: "ok",
-          state: coordinator.state,
-          activeProfile: coordinator.currentProfileId,
+          ...coordinator.getStatus(),
         });
       }
 
@@ -213,12 +316,20 @@ export function startProxyDaemon(options: ProxyDaemonOptions): ProxyDaemon {
     },
   });
 
+  let preloadPromise: Promise<void> | null = null;
+  if (preloadProfile) {
+    preloadPromise = coordinator.load(preloadProfile).then(() => undefined);
+    preloadPromise.catch(() => {});
+  }
+
   const boundPort = server.port ?? config.daemon.port;
   const url = `http://${config.daemon.host}:${boundPort}`;
 
   return {
     url,
     port: boundPort,
+    coordinator,
+    preloadPromise,
     async stop() {
       server.stop(true);
       await coordinator.shutdown();
