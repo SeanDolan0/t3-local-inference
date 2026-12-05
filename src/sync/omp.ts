@@ -59,6 +59,9 @@ function buildOmpModel(
       ...(profile.thinking.defaultLevel !== undefined
         ? { defaultLevel: profile.thinking.defaultLevel }
         : {}),
+      ...(profile.thinking.effortMap !== undefined
+        ? { effortMap: { ...profile.thinking.effortMap } }
+        : {}),
     };
   }
   extra.supportsTools = profile.toolCall ?? true;

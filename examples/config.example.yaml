@@ -48,6 +48,14 @@ profiles:
     cacheRam: 4096
     jinja: true
     reasoningFormat: deepseek
+    thinking:
+      mode: effort
+      efforts: [low, high, xhigh]
+      defaultLevel: high
+      effortMap:
+        minimal: low
+        medium: high
+        max: xhigh
     temperature: 1.0
     topP: 0.95
     topK: 20
@@ -82,15 +90,16 @@ profiles:
     toolCall: true
     toolFormat: auto
     disableAuth: true
+    thinking:
+      mode: effort
+      efforts: [low, high, xhigh]
+      defaultLevel: high
+      effortMap:
+        minimal: low
+        medium: high
+        max: xhigh
     compat:
       supportsDeveloperRole: false
       supportsUsageInStreaming: true
       supportsReasoningEffort: true
-      reasoningEffortMap:
-        minimal: low
-        low: low
-        medium: high
-        high: high
-        xhigh: xhigh
-        max: xhigh
       reasoningContentField: reasoning_content

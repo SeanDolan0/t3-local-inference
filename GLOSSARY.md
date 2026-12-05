@@ -27,3 +27,7 @@ _Avoid_: preset, recipe, server config
 **Proxy Daemon**:
 A local OpenAI-compatible HTTP server sitting between Agent Harnesses and Inference Servers on a fixed loopback port.
 _Avoid_: router, gateway, middleware
+
+**Thinking Level**:
+A discrete reasoning budget tier supported by a Model (such as `off`, `low`, `medium`, `high`, or `xhigh`), declared on a Launch Profile and synchronized to Agent Harnesses.
+_Avoid_: reasoning preset, effort tier

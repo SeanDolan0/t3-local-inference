@@ -219,6 +219,13 @@ describe("harness writers", () => {
           id: "alpha",
           name: "Alpha Model",
           reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: null,
+            low: "low",
+            medium: null,
+            high: "high",
+          },
           input: ["text", "image"],
           contextWindow: 131072,
           maxTokens: 32768,
@@ -226,7 +233,6 @@ describe("harness writers", () => {
             supportsDeveloperRole: false,
             supportsUsageInStreaming: true,
             supportsReasoningEffort: true,
-            reasoningEffortMap: { low: "low", high: "high" },
             reasoningContentField: "reasoning_content",
           },
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -267,6 +273,10 @@ describe("harness writers", () => {
           limit: { context: 131072, output: 32768 },
           reasoning: true,
           tool_call: true,
+          variants: {
+            low: { reasoningEffort: "low" },
+            high: { reasoningEffort: "high" },
+          },
         },
         beta: {
           name: "beta",

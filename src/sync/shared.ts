@@ -35,8 +35,10 @@ export function profileCost() {
 
 export function definedCompat(
   compat: LaunchProfileCompat | undefined,
+  options: { includeReasoningEffortMap?: boolean } = {},
 ): LaunchProfileCompat | undefined {
   if (!compat) return undefined;
+  const includeReasoningEffortMap = options.includeReasoningEffortMap ?? true;
   const result: LaunchProfileCompat = {};
   if (compat.supportsDeveloperRole !== undefined) {
     result.supportsDeveloperRole = compat.supportsDeveloperRole;
@@ -47,7 +49,7 @@ export function definedCompat(
   if (compat.supportsReasoningEffort !== undefined) {
     result.supportsReasoningEffort = compat.supportsReasoningEffort;
   }
-  if (compat.reasoningEffortMap !== undefined) {
+  if (includeReasoningEffortMap && compat.reasoningEffortMap !== undefined) {
     result.reasoningEffortMap = { ...compat.reasoningEffortMap };
   }
   if (compat.reasoningContentField !== undefined) {
@@ -100,6 +102,7 @@ export function buildOpenAiCompatModel(
   profile: LaunchProfile,
   providerLevelApi: string,
   extraFields: Record<string, unknown> = {},
+  options: { includeReasoningEffortMap?: boolean } = {},
 ): Record<string, unknown> {
   const model: Record<string, unknown> = {
     id: profile.id,
@@ -119,7 +122,7 @@ export function buildOpenAiCompatModel(
     model.maxTokens = profile.maxTokens;
   }
 
-  const compat = definedCompat(profile.compat);
+  const compat = definedCompat(profile.compat, options);
   if (compat) model.compat = compat;
 
   model.cost = profileCost();

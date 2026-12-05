@@ -47,6 +47,8 @@ export interface SyncOptions {
   paths?: Partial<SyncPaths>;
   /** When supplied, syncs exactly these targets instead of the defaults. */
   only?: readonly HarnessTarget[];
+  /** Optional detector for installed harness binaries when `only` is omitted. */
+  isHarnessInstalled?: (target: HarnessTarget) => boolean;
   dryRun?: boolean;
   /** Overrides the Proxy Daemon URL derived from `config.daemon`. */
   baseUrl?: string;

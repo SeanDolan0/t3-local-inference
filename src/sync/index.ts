@@ -8,6 +8,7 @@ import { resolveSyncPaths } from "./paths.ts";
 import { buildDaemonBaseUrl } from "./shared.ts";
 import {
   DEFAULT_SYNC_TARGETS,
+  HARNESS_TARGETS,
   type HarnessTarget,
   type HarnessWriter,
   type SyncOptions,
@@ -54,16 +55,29 @@ function dedupeTargets(targets: readonly HarnessTarget[]): HarnessTarget[] {
 }
 
 /**
- * Chooses sync targets. By default Pi and OpenCode are managed, and Oh My Pi is
- * included only when its config already exists. An explicit `only` list always
- * wins, so callers can create or refresh any harness from scratch.
+ * Chooses sync targets. An explicit `only` list always wins. When
+ * `isHarnessInstalled` is provided, only harnesses that are installed or
+ * already have a config file on disk are synced. Otherwise defaults to Pi and
+ * OpenCode plus Oh My Pi when its config already exists.
  */
 export async function resolveSyncTargets(options: {
   only?: readonly HarnessTarget[];
   paths: SyncPaths;
+  isHarnessInstalled?: (target: HarnessTarget) => boolean;
 }): Promise<HarnessTarget[]> {
   if (options.only !== undefined) {
     return dedupeTargets(options.only);
+  }
+
+  if (options.isHarnessInstalled) {
+    const targets: HarnessTarget[] = [];
+    for (const target of HARNESS_TARGETS) {
+      const configPath = HARNESS_WRITERS[target].path(options.paths);
+      if (options.isHarnessInstalled(target) || (await fileExists(configPath))) {
+        targets.push(target);
+      }
+    }
+    return targets;
   }
 
   const targets = [...DEFAULT_SYNC_TARGETS];
@@ -84,7 +98,11 @@ export async function syncHarnesses(
     ...resolveSyncPaths(),
     ...options.paths,
   };
-  const targets = await resolveSyncTargets({ only: options.only, paths });
+  const targets = await resolveSyncTargets({
+    only: options.only,
+    paths,
+    isHarnessInstalled: options.isHarnessInstalled,
+  });
   const baseUrl = options.baseUrl ?? buildDaemonBaseUrl(options.config);
   const dryRun = options.dryRun ?? false;
   const results: SyncResult[] = [];

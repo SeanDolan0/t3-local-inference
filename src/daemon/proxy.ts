@@ -1,6 +1,7 @@
 import type { Server } from "bun";
 import { ConfigError, type LaunchProfile, type T3LocalConfig } from "../config.ts";
 import type { ServerSpawner } from "../adapters/inference-server.ts";
+import { normalizeChatCompletionsThinking } from "../thinking.ts";
 import {
   InferenceStartupError,
   SlotCoordinator,
@@ -290,7 +291,11 @@ async function handleChatCompletions(
   const profile = resolveProfileFromBody(parsed.body, config);
   if (profile instanceof Response) return profile;
 
-  const rawBody = parsed.rawBody;
+  const rawBody = normalizeChatCompletionsThinking(
+    parsed.rawBody,
+    parsed.body,
+    profile,
+  );
   const modelId = profile.id;
 
   let lease: SlotLease;

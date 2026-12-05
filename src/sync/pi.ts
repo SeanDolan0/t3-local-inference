@@ -1,4 +1,5 @@
 import type { T3LocalConfig } from "../config.ts";
+import { buildPiThinkingLevelMap } from "../thinking.ts";
 import {
   buildOpenAiCompatModel,
   buildOpenAiCompatProvider,
@@ -14,9 +15,15 @@ import type {
 } from "./types.ts";
 
 export function buildPiProvider(config: T3LocalConfig, baseUrl: string) {
-  return buildOpenAiCompatProvider(config, baseUrl, (profile, api) =>
-    buildOpenAiCompatModel(profile, api),
-  );
+  return buildOpenAiCompatProvider(config, baseUrl, (profile, api) => {
+    const thinkingLevelMap = buildPiThinkingLevelMap(profile);
+    return buildOpenAiCompatModel(
+      profile,
+      api,
+      thinkingLevelMap ? { thinkingLevelMap } : {},
+      { includeReasoningEffortMap: false },
+    );
+  });
 }
 
 export const piWriter: HarnessWriter = {

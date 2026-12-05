@@ -27,12 +27,17 @@ export function defaultServeCommand(): string[] {
   return [T3_LOCAL_SYSTEMCTL_NAME, "serve"];
 }
 
+function formatSystemdArg(arg: string): string {
+  return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
 /**
  * Builds the contents of the `t3-local.service` systemd user unit.
  */
 export function buildSystemdUnit(options: { command?: string[] } = {}): string {
   const command =
     options.command && options.command.length > 0 ? options.command : defaultServeCommand();
+  const execStart = command.map(formatSystemdArg).join(" ");
   const lines = [
     "[Unit]",
     "Description=T3 Local Proxy Daemon for T3 Code",
@@ -40,7 +45,7 @@ export function buildSystemdUnit(options: { command?: string[] } = {}): string {
     "",
     "[Service]",
     "Type=simple",
-    `ExecStart=${command.join(" ")}`,
+    `ExecStart=${execStart}`,
     "",
     "[Install]",
     "WantedBy=default.target",

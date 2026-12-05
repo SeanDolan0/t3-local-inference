@@ -24,7 +24,8 @@
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "start": "bun run src/cli.ts",
-    "build": "bun build src/cli.ts --compile --outfile dist/t3-local"
+    "build": "bun build src/cli.ts --compile --outfile dist/t3-local",
+    "install-bin": "bun run build && install -Dm755 dist/t3-local \"${HOME}/.local/bin/t3-local\""
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -9,6 +9,11 @@ export interface HfModelInfo {
   modelType: string | undefined;
   quantization: string | undefined;
   reasoning: boolean;
+  chatTemplate?: string;
+  layerCount?: number;
+  expertCount?: number;
+  activeExpertCount?: number;
+  bitsPerWeight?: number;
 }
 
 const EMPTY: HfModelInfo = {
@@ -80,6 +85,7 @@ export async function readHfConfig(modelDir: string): Promise<HfModelInfo> {
 
   const quantizationConfig = parsed.quantization_config;
   let quantization: string | undefined;
+  let bitsPerWeight: number | undefined;
   if (isRecord(quantizationConfig)) {
     quantization =
       typeof quantizationConfig.quant_method === "string"
@@ -87,7 +93,24 @@ export async function readHfConfig(modelDir: string): Promise<HfModelInfo> {
         : typeof quantizationConfig.version === "string"
           ? String(quantizationConfig.version)
           : undefined;
+    bitsPerWeight =
+      toFiniteNumber(quantizationConfig.bits) ??
+      toFiniteNumber(quantizationConfig.bpw);
   }
+
+  const layerCount =
+    toFiniteNumber(parsed.num_hidden_layers) ??
+    (textConfig ? toFiniteNumber(textConfig.num_hidden_layers) : undefined);
+  const expertCount =
+    toFiniteNumber(parsed.num_experts) ??
+    toFiniteNumber(parsed.num_local_experts) ??
+    (textConfig
+      ? (toFiniteNumber(textConfig.num_experts) ??
+          toFiniteNumber(textConfig.num_local_experts))
+      : undefined);
+  const activeExpertCount =
+    toFiniteNumber(parsed.num_experts_per_tok) ??
+    (textConfig ? toFiniteNumber(textConfig.num_experts_per_tok) : undefined);
 
   let chatTemplate =
     typeof parsed.chat_template === "string" ? parsed.chat_template : undefined;
@@ -99,6 +122,19 @@ export async function readHfConfig(modelDir: string): Promise<HfModelInfo> {
       chatTemplate = tokenizerCfg.chat_template;
     }
   }
+  if (!chatTemplate) {
+    try {
+      const rawJinja = await fs.readFile(
+        path.join(modelDir, "chat_template.jinja"),
+        "utf8",
+      );
+      if (rawJinja.trim() !== "") {
+        chatTemplate = rawJinja;
+      }
+    } catch {
+      // Optional file
+    }
+  }
 
   return {
     contextLength,
@@ -107,5 +143,10 @@ export async function readHfConfig(modelDir: string): Promise<HfModelInfo> {
     modelType,
     quantization,
     reasoning: reasoningHint(chatTemplate),
+    ...(chatTemplate !== undefined ? { chatTemplate } : {}),
+    ...(layerCount !== undefined ? { layerCount } : {}),
+    ...(expertCount !== undefined ? { expertCount } : {}),
+    ...(activeExpertCount !== undefined ? { activeExpertCount } : {}),
+    ...(bitsPerWeight !== undefined ? { bitsPerWeight } : {}),
   };
 }

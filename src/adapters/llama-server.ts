@@ -44,6 +44,8 @@ export const llamaServerAdapter: InferenceServerAdapter = {
       ["--lazy-mode", profile.lazyMode],
       ["--cache-ram", profile.cacheRam],
       ["--reasoning-format", profile.reasoningFormat],
+      ["--reasoning", profile.reasoningMode],
+      ["--reasoning-budget", profile.reasoningBudget],
       ["--temp", profile.temperature],
       ["--top-p", profile.topP],
       ["--top-k", profile.topK],

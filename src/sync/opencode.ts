@@ -1,4 +1,5 @@
 import type { LaunchProfile, T3LocalConfig } from "../config.ts";
+import { buildOpenCodeVariants } from "../thinking.ts";
 import {
   MANAGED_API_KEY,
   MANAGED_PROVIDER_ID,
@@ -29,6 +30,10 @@ function buildOpenCodeModel(profile: LaunchProfile): Record<string, unknown> {
 
   model.reasoning = profile.reasoning ?? false;
   model.tool_call = profile.toolCall ?? true;
+  const variants = buildOpenCodeVariants(profile);
+  if (variants) {
+    model.variants = variants;
+  }
   return model;
 }
 

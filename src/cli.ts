@@ -14,10 +14,19 @@ import {
   syncHarnesses,
   type HarnessTarget,
   type SyncPaths,
+  type SyncResult,
 } from "./sync/index.ts";
+import { resolveSyncPaths } from "./sync/paths.ts";
+import { buildFreshConfig } from "./scan/config.ts";
 import { scanModels } from "./scan/index.ts";
 import { runDoctor } from "./doctor/doctor.ts";
 import { createDoctorDeps, type DoctorDeps } from "./doctor/types.ts";
+import {
+  createProbeDeps,
+  probeEnvironment,
+  type ProbeDeps,
+} from "./probe/probe.ts";
+import { CONFIG_JSON_SCHEMA, validateConfigFile } from "./schema.ts";
 
 export interface CliIo {
   stdout(line: string): void;
@@ -29,6 +38,8 @@ export interface RunCliOptions {
   syncPaths?: Partial<SyncPaths>;
   /** Injectable doctor dependencies, primarily for tests. */
   doctorDeps?: DoctorDeps;
+  /** Injectable probe dependencies, primarily for tests. */
+  probeDeps?: ProbeDeps;
 }
 
 function isDoctorDeps(value: RunCliOptions | DoctorDeps): value is DoctorDeps {
@@ -46,25 +57,29 @@ const HELP_TEXT = `t3-local: On-demand local Inference Server Proxy Daemon for T
 
 Usage:
   t3-local serve [--config <path>] [--host <host>] [--port <port>]
-  t3-local sync [--config <path>] [--only <pi,opencode,omp>] [--dry-run]
-  t3-local scan [--config <path>] [--models-dir <dir>] [--dry-run]
+  t3-local sync [--config <path>] [--only <pi,opencode,omp>] [--dry-run] [--json]
+  t3-local scan [--config <path>] [--models-dir <dir>] [--dry-run] [--json]
+  t3-local probe [--config <path>] [--models-dir <dir>] [--json]
+  t3-local validate [--config <path>] [--json]
+  t3-local config schema [--json]
+  t3-local setup [--config <path>] [--models-dir <dir>] [--only <pi,opencode,omp>] [--dry-run] [--json]
   t3-local status [--config <path>] [--url <daemonUrl>] [--json]
   t3-local load <model> [--config <path>] [--url <daemonUrl>]
   t3-local unload [--config <path>] [--url <daemonUrl>]
   t3-local pin [--config <path>] [--url <daemonUrl>]
   t3-local unpin [--config <path>] [--url <daemonUrl>]
-  t3-local doctor [--config <path>] [--fix]
+  t3-local doctor [--config <path>] [--fix] [--json]
   t3-local --help
 
 Options:
   --config <path>     Path to config.yaml (default: ${resolveConfigPath()})
   --url <url>         Proxy Daemon base URL (default: from config, else ${DEFAULT_DAEMON_URL})
-  --json              Emit machine-readable JSON (status only)
+  --json              Emit machine-readable JSON
   --host <host>       Override daemon bind host (serve only)
   --port <port>       Override daemon bind port (serve only)
-  --only <targets>    Comma-separated sync targets: pi, opencode, omp (sync only)
+  --only <targets>    Comma-separated sync targets: pi, opencode, omp (sync/setup)
   --models-dir <dir>  Directory to scan for local models (default: ~/.local/share/models)
-  --dry-run           Preview sync or scan changes without writing files
+  --dry-run           Preview sync, scan, or setup changes without writing files
   --fix               Enable doctor automated repairs (provider enable + systemd unit install)
   -h, --help          Show this help message`;
 
@@ -297,6 +312,25 @@ function parseSyncTargets(raw: string): HarnessTarget[] {
   return targets;
 }
 
+function parseOnlyChunks(chunks: string[] | undefined): HarnessTarget[] | undefined {
+  if (!chunks) return undefined;
+  const only: HarnessTarget[] = [];
+  for (const chunk of chunks) {
+    for (const target of parseSyncTargets(chunk)) {
+      if (!only.includes(target)) only.push(target);
+    }
+  }
+  return only;
+}
+
+function createHarnessDetector(options: RunCliOptions): (target: HarnessTarget) => boolean {
+  const executablePath =
+    options.doctorDeps?.executablePath ??
+    options.probeDeps?.executablePath ??
+    createDoctorDeps().executablePath;
+  return (target) => executablePath(target) !== undefined;
+}
+
 async function runSync(
   args: string[],
   io: CliIo,
@@ -304,26 +338,44 @@ async function runSync(
 ): Promise<number> {
   const { configPath, values, bools } = parseCommandFlags(args, {
     valueFlags: ["--only"],
-    boolFlags: ["--dry-run"],
+    boolFlags: ["--dry-run", "--json"],
   });
-  const onlyChunks = values["--only"];
-  let only: HarnessTarget[] | undefined;
-  if (onlyChunks) {
-    only = [];
-    for (const chunk of onlyChunks) {
-      for (const target of parseSyncTargets(chunk)) {
-        if (!only.includes(target)) only.push(target);
-      }
-    }
-  }
+  const only = parseOnlyChunks(values["--only"]);
+  const dryRun = bools.has("--dry-run");
+  const json = bools.has("--json");
 
   const config = await loadConfig(configPath);
   const results = await syncHarnesses({
     config,
     paths: options.syncPaths,
     only,
-    dryRun: bools.has("--dry-run"),
+    isHarnessInstalled: createHarnessDetector(options),
+    dryRun,
   });
+
+  if (json) {
+    io.stdout(
+      JSON.stringify(
+        {
+          dryRun,
+          results: results.map(({ target, path: targetPath, changed, dryRun: isDry }) => ({
+            target,
+            path: targetPath,
+            changed,
+            dryRun: isDry,
+          })),
+        },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+
+  if (results.length === 0) {
+    io.stdout("No installed Agent Harnesses detected; pass --only <pi,opencode,omp> to target one explicitly.");
+    return 0;
+  }
 
   for (const result of results) {
     const status = result.dryRun
@@ -342,15 +394,21 @@ async function runSync(
 async function runScan(args: string[], io: CliIo): Promise<number> {
   const { configPath, values, bools } = parseCommandFlags(args, {
     valueFlags: ["--models-dir"],
-    boolFlags: ["--dry-run"],
+    boolFlags: ["--dry-run", "--json"],
   });
+  const json = bools.has("--json");
 
   const result = await scanModels({
     configPath,
     modelsDir: values["--models-dir"]?.at(-1),
     dryRun: bools.has("--dry-run"),
-    log: (line) => io.stdout(line),
+    log: json ? undefined : (line) => io.stdout(line),
   });
+
+  if (json) {
+    io.stdout(JSON.stringify(result, null, 2));
+    return 0;
+  }
 
   io.stdout(`t3-local scan: scanned ${result.modelsDir}`);
   io.stdout(
@@ -371,18 +429,220 @@ async function runScan(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function runProbe(
+  args: string[],
+  io: CliIo,
+  options: RunCliOptions,
+): Promise<number> {
+  const { configPath, values, bools } = parseCommandFlags(args, {
+    valueFlags: ["--models-dir"],
+    boolFlags: ["--json"],
+  });
+
+  const baseDeps = options.probeDeps ?? createProbeDeps();
+  const effectiveSyncPaths: SyncPaths = {
+    ...resolveSyncPaths(),
+    ...baseDeps.syncPaths,
+    ...options.syncPaths,
+  };
+  const effectiveDeps: ProbeDeps = {
+    ...baseDeps,
+    ...(configPath ? { configPath: path.resolve(configPath) } : {}),
+    ...(values["--models-dir"]?.at(-1)
+      ? { modelsDirOverride: values["--models-dir"]!.at(-1) }
+      : {}),
+    syncPaths: effectiveSyncPaths,
+  };
+
+  const report = await probeEnvironment(effectiveDeps);
+  if (bools.has("--json")) {
+    io.stdout(JSON.stringify(report, null, 2));
+    return 0;
+  }
+
+  const ramTotalGb = (report.hardware.ram.totalBytes / 1024 ** 3).toFixed(1);
+  const ramAvailGb = (report.hardware.ram.availableBytes / 1024 ** 3).toFixed(1);
+  io.stdout(
+    `Hardware: ${report.hardware.cpu.model} (${report.hardware.cpu.threads} threads), RAM ${ramAvailGb}/${ramTotalGb} GiB available`,
+  );
+  if (report.hardware.gpus.length === 0) {
+    io.stdout("GPUs: none detected");
+  } else {
+    for (const gpu of report.hardware.gpus) {
+      io.stdout(
+        `GPU ${gpu.index}: ${gpu.name} (${gpu.vramFreeMib}/${gpu.vramTotalMib} MiB free, ${gpu.backend})`,
+      );
+    }
+  }
+  io.stdout(
+    `Inference Servers: llama-server=${report.inferenceServers.llamaServer.available ? report.inferenceServers.llamaServer.resolvedPath : "missing"}, tabby-api=${report.inferenceServers.tabbyApi.available ? report.inferenceServers.tabbyApi.workingDir : "missing"}`,
+  );
+  io.stdout(
+    `Harnesses: pi=${report.harnesses.pi.installed}, opencode=${report.harnesses.opencode.installed}, omp=${report.harnesses.omp.installed}`,
+  );
+  io.stdout(
+    `Config: ${report.config.path} (exists=${report.config.exists}, valid=${report.config.valid}, profiles=${report.config.profileIds.length})`,
+  );
+  io.stdout(`Discovered Models (${report.models.length}) in ${report.config.modelsDir}:`);
+  for (const model of report.models) {
+    const sizeGb = (model.totalBytes / 1024 ** 3).toFixed(2);
+    const efforts = model.templateThinkingHints.detectedEfforts?.join(",");
+    const hints = efforts ? `, efforts=[${efforts}]` : "";
+    io.stdout(`  - ${model.id} [${model.kind}] ${sizeGb} GiB${hints}`);
+  }
+  return 0;
+}
+
+async function runValidate(args: string[], io: CliIo): Promise<number> {
+  const { configPath, bools } = parseCommandFlags(args, {
+    boolFlags: ["--json"],
+  });
+  const result = await validateConfigFile(configPath);
+  if (bools.has("--json")) {
+    io.stdout(JSON.stringify(result, null, 2));
+    return result.valid ? 0 : 1;
+  }
+
+  if (!result.valid) {
+    for (const err of result.errors) {
+      io.stderr(`Invalid ${result.configPath}: ${err}`);
+    }
+    return 1;
+  }
+
+  io.stdout(
+    `Valid ${result.configPath}: ${result.profileCount} profile(s) (${result.profiles.join(", ")})`,
+  );
+  for (const warning of result.warnings) {
+    io.stdout(`Warning: ${warning}`);
+  }
+  return 0;
+}
+
+async function runConfigCommand(args: string[], io: CliIo): Promise<number> {
+  const [subcommand, ...rest] = args;
+  if (subcommand === "schema") {
+    parseCommandFlags(rest, { boolFlags: ["--json"] });
+    io.stdout(JSON.stringify(CONFIG_JSON_SCHEMA, null, 2));
+    return 0;
+  }
+  if (subcommand === "validate") {
+    return runValidate(rest, io);
+  }
+  throw new Error(
+    `Unknown config subcommand '${subcommand ?? ""}'. Valid subcommands: schema, validate`,
+  );
+}
+
+async function runSetup(
+  args: string[],
+  io: CliIo,
+  options: RunCliOptions,
+): Promise<number> {
+  const { configPath, values, bools } = parseCommandFlags(args, {
+    valueFlags: ["--models-dir", "--only"],
+    boolFlags: ["--dry-run", "--json"],
+  });
+  const dryRun = bools.has("--dry-run");
+  const json = bools.has("--json");
+  const only = parseOnlyChunks(values["--only"]);
+  const resolvedConfigPath = configPath
+    ? path.resolve(configPath)
+    : options.doctorDeps?.configPath ?? resolveConfigPath();
+
+  const scanResult = await scanModels({
+    configPath: resolvedConfigPath,
+    modelsDir: values["--models-dir"]?.at(-1),
+    dryRun,
+    log: json ? undefined : (line) => io.stdout(line),
+  });
+
+  let syncResults: SyncResult[] = [];
+  if (await Bun.file(resolvedConfigPath).exists()) {
+    const config = await loadConfig(resolvedConfigPath);
+    syncResults = await syncHarnesses({
+      config,
+      paths: options.syncPaths,
+      only,
+      isHarnessInstalled: createHarnessDetector(options),
+      dryRun,
+    });
+  } else if (dryRun && scanResult.added.length > 0) {
+    const previewConfig = buildFreshConfig(scanResult.modelsDir, scanResult.added);
+    syncResults = await syncHarnesses({
+      config: previewConfig,
+      paths: options.syncPaths,
+      only,
+      isHarnessInstalled: createHarnessDetector(options),
+      dryRun: true,
+    });
+  }
+
+  const baseDoctorDeps = options.doctorDeps ?? createDoctorDeps();
+  const effectiveDoctorDeps: DoctorDeps = {
+    ...baseDoctorDeps,
+    configPath: resolvedConfigPath,
+  };
+  const doctorOutcome = await runDoctor(effectiveDoctorDeps, { fix: !dryRun });
+
+  if (json) {
+    io.stdout(
+      JSON.stringify(
+        {
+          ok: doctorOutcome.exitCode === 0,
+          dryRun,
+          scan: scanResult,
+          sync: syncResults.map(({ target, path: targetPath, changed, dryRun: isDry }) => ({
+            target,
+            path: targetPath,
+            changed,
+            dryRun: isDry,
+          })),
+          doctor: doctorOutcome,
+        },
+        null,
+        2,
+      ),
+    );
+    return doctorOutcome.exitCode;
+  }
+
+  io.stdout(
+    `Setup scan: discovered ${scanResult.discovered.length} model(s), added ${scanResult.added.length}`,
+  );
+  for (const result of syncResults) {
+    const verb = result.dryRun
+      ? result.changed
+        ? "Would update"
+        : "Would leave unchanged"
+      : result.changed
+        ? "Updated"
+        : "Unchanged";
+    io.stdout(`Setup sync: ${verb} ${result.target} (${result.path})`);
+  }
+  for (const entry of doctorOutcome.checks) {
+    io.stdout(`Setup doctor ${entry.status.toUpperCase()}: ${entry.id}: ${entry.message}`);
+  }
+  return doctorOutcome.exitCode;
+}
+
 async function runDoctorCommand(
   args: string[],
   io: CliIo,
   doctorDeps: DoctorDeps | undefined,
 ): Promise<number> {
   const { configPath, bools } = parseCommandFlags(args, {
-    boolFlags: ["--fix"],
+    boolFlags: ["--fix", "--json"],
   });
 
   const deps = doctorDeps ?? createDoctorDeps();
   const effectiveDeps = configPath ? { ...deps, configPath } : deps;
   const outcome = await runDoctor(effectiveDeps, { fix: bools.has("--fix") });
+
+  if (bools.has("--json")) {
+    io.stdout(JSON.stringify(outcome, null, 2));
+    return outcome.exitCode;
+  }
 
   for (const entry of outcome.checks) {
     io.stdout(`${entry.status.toUpperCase().padEnd(7)} ${entry.id}: ${entry.message}`);
@@ -429,6 +689,22 @@ export async function runCli(
     }
     if (command === "scan") {
       return await runScan(rest, io);
+    }
+
+    if (command === "probe") {
+      return await runProbe(rest, io, options);
+    }
+
+    if (command === "validate") {
+      return await runValidate(rest, io);
+    }
+
+    if (command === "config") {
+      return await runConfigCommand(rest, io);
+    }
+
+    if (command === "setup") {
+      return await runSetup(rest, io, options);
     }
 
     if (command === "status") {

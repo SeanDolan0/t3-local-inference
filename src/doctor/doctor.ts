@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { loadConfig, type T3LocalConfig } from "../config.ts";
 import { T3_LOCAL_SERVICE_UNIT_NAME, T3_LOCAL_SYSTEMCTL_NAME } from "./systemd.ts";
 import { applyDoctorFixes } from "./fix.ts";
@@ -104,27 +106,30 @@ async function checkHarnessBinaries(deps: DoctorDeps): Promise<DoctorCheck> {
     }
   }
 
-  const blockingMissing = missing.filter((name) => name !== "omp");
-  if (blockingMissing.length > 0) {
+  if (found.length === 0) {
     return check(
       "harness",
       "fail",
-      `Agent Harness binary(es) missing from PATH: ${blockingMissing.join(", ")}. Install the missing harness(es) or add them to PATH before using local Models.`,
+      "No supported Agent Harness binary found on PATH (checked pi, opencode, omp). Install at least one before using local Models.",
     );
   }
 
-  if (missing.length > 0) {
-    return check(
-      "harness",
-      "skip",
-      `Optional Agent Harness binary(es) not found on PATH: ${missing.join(", ")}`,
-    );
-  }
-
-  return check("harness", "pass", `Agent Harness binaries found: ${found.join(", ")}`);
+  const suffix =
+    missing.length > 0 ? ` (not installed: ${missing.join(", ")})` : "";
+  return check("harness", "pass", `Agent Harness binaries found: ${found.join(", ")}${suffix}`);
 }
 
 async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
+  const piInstalled = deps.executablePath("pi") !== undefined;
+  const opencodeInstalled = deps.executablePath("opencode") !== undefined;
+  if (!piInstalled && !opencodeInstalled) {
+    return check(
+      "t3-settings",
+      "skip",
+      "T3 Code provider settings check skipped: neither pi nor opencode is installed",
+    );
+  }
+
   let raw: string;
   try {
     raw = await Bun.file(deps.t3SettingsPath).text();
@@ -163,11 +168,20 @@ async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
   const opencode = providerInstances.opencode as Record<string, unknown> | undefined;
 
   const problems: string[] = [];
-  if (!pi || pi.enabled !== true) {
-    problems.push("providerInstances.pi is missing or disabled");
+  const enabledNames: string[] = [];
+  if (piInstalled) {
+    if (!pi || pi.enabled !== true) {
+      problems.push("providerInstances.pi is missing or disabled");
+    } else {
+      enabledNames.push("pi");
+    }
   }
-  if (!opencode || opencode.enabled !== true) {
-    problems.push("providerInstances.opencode is missing or disabled");
+  if (opencodeInstalled) {
+    if (!opencode || opencode.enabled !== true) {
+      problems.push("providerInstances.opencode is missing or disabled");
+    } else {
+      enabledNames.push("opencode");
+    }
   }
 
   if (problems.length > 0) {
@@ -178,7 +192,65 @@ async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
     );
   }
 
-  return check("t3-settings", "pass", "T3 Code provider instances pi and opencode are enabled");
+  return check(
+    "t3-settings",
+    "pass",
+    `T3 Code provider instances ${enabledNames.join(" and ")} enabled`,
+  );
+}
+
+function splitSystemdTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === "\\" && inQuotes && i + 1 < line.length) {
+      current += line[i + 1]!;
+      i += 1;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes && /\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function findMissingExecStartTarget(
+  unitText: string,
+  deps: DoctorDeps,
+): string | null {
+  const match = unitText.match(/^ExecStart=(.+)$/m);
+  if (!match) return null;
+  const tokens = splitSystemdTokens(match[1]!.trim());
+  const first = tokens[0];
+  if (!first) return null;
+
+  const isPresentAbsolute = (candidate: string): boolean =>
+    !path.isAbsolute(candidate) ||
+    existsSync(candidate) ||
+    deps.executablePath(candidate) !== undefined;
+
+  if (!isPresentAbsolute(first)) return first;
+
+  const base = path.basename(first);
+  const second = tokens[1];
+  if (
+    base === "bun" &&
+    second &&
+    (second.endsWith(".ts") || second.endsWith(".js")) &&
+    !isPresentAbsolute(second)
+  ) {
+    return second;
+  }
+  return null;
 }
 
 async function checkSystemdUnit(deps: DoctorDeps): Promise<DoctorCheck> {
@@ -189,6 +261,16 @@ async function checkSystemdUnit(deps: DoctorDeps): Promise<DoctorCheck> {
         "systemd",
         "fail",
         `systemd user unit '${T3_LOCAL_SERVICE_UNIT_NAME}' not found at ${deps.systemdUnitPath}. Run 't3-local doctor --fix' to install it.`,
+      );
+    }
+
+    const unitText = await unitFile.text();
+    const missingExecTarget = findMissingExecStartTarget(unitText, deps);
+    if (missingExecTarget !== null) {
+      return check(
+        "systemd",
+        "fail",
+        `systemd user unit '${T3_LOCAL_SERVICE_UNIT_NAME}' references missing ExecStart target '${missingExecTarget}'. Run 't3-local doctor --fix' to repair it.`,
       );
     }
 

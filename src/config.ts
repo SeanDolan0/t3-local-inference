@@ -41,10 +41,19 @@ export type LaunchProfileInput = "text" | "image";
 
 export type LaunchProfileApi = "openai-completions" | "openai-responses";
 
+export type ThinkingOffMode =
+  | "reasoning_effort"
+  | "enable_thinking"
+  | "chat_template_kwargs";
+
+export type LlamaReasoningMode = "on" | "off" | "auto";
+
 export interface LaunchProfileThinking {
   mode?: string;
   efforts?: string[];
   defaultLevel?: string;
+  effortMap?: Record<string, string>;
+  offMode?: ThinkingOffMode;
 }
 
 export interface LaunchProfileCompat {
@@ -84,6 +93,8 @@ export interface LaunchProfile {
   cacheRam?: number;
   jinja?: boolean;
   reasoningFormat?: string;
+  reasoningMode?: LlamaReasoningMode;
+  reasoningBudget?: number;
   temperature?: number;
   topP?: number;
   topK?: number;
@@ -324,20 +335,57 @@ function parseProfileThinking(
   if (raw.thinking === undefined) return undefined;
   const thinking = asRecord(raw.thinking, `${label}.thinking`);
   const mode = readOptionalString(thinking, "mode", `${label}.thinking`);
-  const efforts = readOptionalStringArray(
+  const rawEfforts = readOptionalStringArray(
     thinking,
     "efforts",
     `${label}.thinking`,
   );
+  let efforts: string[] | undefined;
+  if (rawEfforts !== undefined) {
+    efforts = [];
+    for (const item of rawEfforts) {
+      if (item.trim() === "") {
+        throw new ConfigError(
+          `${label}.thinking.efforts entries must be non-empty strings`,
+        );
+      }
+      if (!efforts.includes(item)) efforts.push(item);
+    }
+  }
   const defaultLevel = readOptionalString(
     thinking,
     "defaultLevel",
     `${label}.thinking`,
   );
+  const effortMap = readOptionalStringMap(
+    thinking,
+    "effortMap",
+    `${label}.thinking`,
+  );
+  const offModeRaw = readOptionalString(
+    thinking,
+    "offMode",
+    `${label}.thinking`,
+  );
+  let offMode: ThinkingOffMode | undefined;
+  if (offModeRaw !== undefined) {
+    if (
+      offModeRaw !== "reasoning_effort" &&
+      offModeRaw !== "enable_thinking" &&
+      offModeRaw !== "chat_template_kwargs"
+    ) {
+      throw new ConfigError(
+        `${label}.thinking.offMode must be "reasoning_effort", "enable_thinking", or "chat_template_kwargs"`,
+      );
+    }
+    offMode = offModeRaw;
+  }
   return {
     ...(mode !== undefined ? { mode } : {}),
     ...(efforts !== undefined ? { efforts } : {}),
     ...(defaultLevel !== undefined ? { defaultLevel } : {}),
+    ...(effortMap !== undefined ? { effortMap } : {}),
+    ...(offMode !== undefined ? { offMode } : {}),
   };
 }
 
@@ -389,6 +437,30 @@ function parseFlashAttn(
   if (value === undefined) return undefined;
   if (value === "on" || value === "off" || value === "auto") return value;
   throw new ConfigError(`${label}.flashAttn must be "on", "off", or "auto"`);
+}
+
+function parseReasoningMode(
+  raw: Record<string, unknown>,
+  label: string,
+): LlamaReasoningMode | undefined {
+  const value = raw.reasoningMode;
+  if (value === undefined) return undefined;
+  if (value === "on" || value === "off" || value === "auto") return value;
+  throw new ConfigError(`${label}.reasoningMode must be "on", "off", or "auto"`);
+}
+
+function parseReasoningBudget(
+  raw: Record<string, unknown>,
+  label: string,
+): number | undefined {
+  const value = readOptionalNumber(raw, "reasoningBudget", label);
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || value < -1) {
+    throw new ConfigError(
+      `${label}.reasoningBudget must be an integer greater than or equal to -1`,
+    );
+  }
+  return value;
 }
 
 function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
@@ -444,6 +516,8 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     cacheRam: readOptionalNumber(raw, "cacheRam", label),
     jinja: readOptionalBoolean(raw, "jinja", label),
     reasoningFormat: readOptionalString(raw, "reasoningFormat", label),
+    reasoningMode: parseReasoningMode(raw, label),
+    reasoningBudget: parseReasoningBudget(raw, label),
     temperature: readOptionalNumber(raw, "temperature", label),
     topP: readOptionalNumber(raw, "topP", label),
     topK: readOptionalNumber(raw, "topK", label),

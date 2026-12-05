@@ -54,6 +54,9 @@ export interface GgufModelInfo {
   contextLength: number | undefined;
   chatTemplate: string | undefined;
   reasoning: boolean;
+  layerCount?: number;
+  expertCount?: number;
+  activeExpertCount?: number;
 }
 
 interface ByteSource {
@@ -324,7 +327,10 @@ function isWantedMetadataKey(key: string): boolean {
     key === "general.architecture" ||
     key === "general.context_length" ||
     key === "tokenizer.chat_template" ||
-    key.endsWith(".context_length")
+    key.endsWith(".context_length") ||
+    key.endsWith(".block_count") ||
+    key.endsWith(".expert_count") ||
+    key.endsWith(".expert_used_count")
   );
 }
 
@@ -397,8 +403,14 @@ export function extractGgufModelInfo(metadata: GgufMetadata): GgufModelInfo {
   const architecture = values.get("general.architecture");
 
   let contextLength: number | undefined;
+  let layerCount: number | undefined;
+  let expertCount: number | undefined;
+  let activeExpertCount: number | undefined;
   if (typeof architecture === "string") {
     contextLength = toFiniteNumber(values.get(`${architecture}.context_length`));
+    layerCount = toFiniteNumber(values.get(`${architecture}.block_count`));
+    expertCount = toFiniteNumber(values.get(`${architecture}.expert_count`));
+    activeExpertCount = toFiniteNumber(values.get(`${architecture}.expert_used_count`));
   }
   if (contextLength === undefined) {
     contextLength = toFiniteNumber(values.get("general.context_length"));
@@ -415,6 +427,9 @@ export function extractGgufModelInfo(metadata: GgufMetadata): GgufModelInfo {
     contextLength,
     chatTemplate,
     reasoning: reasoningHint(chatTemplate),
+    ...(layerCount !== undefined ? { layerCount } : {}),
+    ...(expertCount !== undefined ? { expertCount } : {}),
+    ...(activeExpertCount !== undefined ? { activeExpertCount } : {}),
   };
 }
 

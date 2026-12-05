@@ -42,17 +42,21 @@ async function fixT3Settings(
   const providerInstances: Record<string, unknown> = {
     ...((existing?.providerInstances as Record<string, unknown> | undefined) ?? {}),
   };
-  providerInstances.pi = {
-    ...((providerInstances.pi as Record<string, unknown> | undefined) ?? {}),
-    driver: "pi",
-    enabled: true,
-  };
-  providerInstances.opencode = {
-    ...((providerInstances.opencode as Record<string, unknown> | undefined) ?? {}),
-    driver: "opencode",
-    displayName: "OpenCode",
-    enabled: true,
-  };
+  if (deps.executablePath("pi") !== undefined) {
+    providerInstances.pi = {
+      ...((providerInstances.pi as Record<string, unknown> | undefined) ?? {}),
+      driver: "pi",
+      enabled: true,
+    };
+  }
+  if (deps.executablePath("opencode") !== undefined) {
+    providerInstances.opencode = {
+      ...((providerInstances.opencode as Record<string, unknown> | undefined) ?? {}),
+      driver: "opencode",
+      displayName: "OpenCode",
+      enabled: true,
+    };
+  }
 
   const updated = { ...(existing ?? {}), providerInstances };
   await Bun.write(deps.t3SettingsPath, `${JSON.stringify(updated, null, 2)}\n`);
@@ -64,6 +68,7 @@ async function installSystemdUnit(
   deps: DoctorDeps,
   fixResult: DoctorFixResult,
 ): Promise<void> {
+  const unitExisted = await Bun.file(deps.systemdUnitPath).exists();
   await Bun.write(deps.systemdUnitPath, buildSystemdUnit());
   fixResult.systemdUnitWritten = true;
 
@@ -77,6 +82,10 @@ async function installSystemdUnit(
     T3_LOCAL_SERVICE_UNIT_NAME,
   ]);
   fixResult.systemctlActions.push(["--user", "enable", "--now", T3_LOCAL_SERVICE_UNIT_NAME]);
+  if (unitExisted) {
+    await deps.systemctl(["--user", "restart", T3_LOCAL_SERVICE_UNIT_NAME]);
+    fixResult.systemctlActions.push(["--user", "restart", T3_LOCAL_SERVICE_UNIT_NAME]);
+  }
   if (!enableNow.ok) {
     fixResult.systemdUnitWritten = false;
   }
