@@ -1,0 +1,287 @@
+import os from "node:os";
+import path from "node:path";
+
+export type InferenceServerKind = "llama-server";
+
+export interface DaemonConfig {
+  host: string;
+  port: number;
+  startupTimeoutMs: number;
+}
+
+export interface LlamaServerBinaryConfig {
+  binaryPath: string;
+  host: string;
+  port: number;
+}
+
+export interface LaunchProfile {
+  id: string;
+  server: InferenceServerKind;
+  modelPath: string;
+  alias?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  gpuLayers?: number;
+  flashAttn?: "on" | "off" | "auto";
+  parallel?: number;
+  threads?: number;
+  cpuMoe?: boolean;
+  moeCacheMib?: number;
+  moeCacheCpuShare?: number;
+  loadMode?: string;
+  lazyMode?: string;
+  overrideTensors?: string[];
+  cacheRam?: number;
+  jinja?: boolean;
+  reasoningFormat?: string;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  extraArgs?: string[];
+}
+
+export interface T3LocalConfig {
+  daemon: DaemonConfig;
+  servers: {
+    llamaServer: LlamaServerBinaryConfig;
+  };
+  profiles: Record<string, LaunchProfile>;
+}
+
+/** Raised when master YAML configuration is missing, malformed, or invalid. */
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+/**
+ * Resolves the master YAML config path from environment overrides or XDG defaults.
+ */
+export function resolveConfigPath(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const explicit = env.T3_LOCAL_CONFIG?.trim();
+  if (explicit) return path.resolve(explicit);
+
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim();
+  const baseDir = xdgConfig
+    ? path.resolve(xdgConfig)
+    : path.join(env.HOME?.trim() || os.homedir(), ".config");
+  return path.join(baseDir, "t3-local", "config.yaml");
+}
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ConfigError(`${label} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function readOptionalString(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): string | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ConfigError(`${label}.${key} must be a non-empty string`);
+  }
+  return value;
+}
+
+function readRequiredString(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): string {
+  const value = readOptionalString(obj, key, label);
+  if (value === undefined) {
+    throw new ConfigError(`${label}.${key} is required`);
+  }
+  return value;
+}
+
+function readOptionalNumber(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): number | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new ConfigError(`${label}.${key} must be a finite number`);
+  }
+  return value;
+}
+
+function readPort(
+  obj: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  label: string,
+): number {
+  const value = readOptionalNumber(obj, key, label);
+  if (value === undefined) return fallback;
+  // Port 0 is allowed so tests can bind an ephemeral OS port.
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw new ConfigError(`${label}.${key} must be an integer between 0 and 65535`);
+  }
+  return value;
+}
+
+function readOptionalBoolean(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): boolean | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") {
+    throw new ConfigError(`${label}.${key} must be a boolean`);
+  }
+  return value;
+}
+
+function readOptionalStringArray(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): string[] | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new ConfigError(`${label}.${key} must be an array of strings`);
+  }
+  return [...value];
+}
+
+function parseFlashAttn(
+  raw: Record<string, unknown>,
+  label: string,
+): LaunchProfile["flashAttn"] {
+  const value = raw.flashAttn;
+  if (value === undefined) return undefined;
+  if (value === "on" || value === "off" || value === "auto") return value;
+  throw new ConfigError(`${label}.flashAttn must be "on", "off", or "auto"`);
+}
+
+function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
+  const label = `profiles.${id}`;
+  const raw = asRecord(rawValue, label);
+  const server = readRequiredString(raw, "server", label);
+  if (server !== "llama-server") {
+    throw new ConfigError(
+      `${label}.server "${server}" is unsupported; expected "llama-server"`,
+    );
+  }
+
+  return {
+    id,
+    server,
+    modelPath: readRequiredString(raw, "modelPath", label),
+    alias: readOptionalString(raw, "alias", label),
+    contextWindow: readOptionalNumber(raw, "contextWindow", label),
+    maxTokens: readOptionalNumber(raw, "maxTokens", label),
+    gpuLayers: readOptionalNumber(raw, "gpuLayers", label),
+    flashAttn: parseFlashAttn(raw, label),
+    parallel: readOptionalNumber(raw, "parallel", label),
+    threads: readOptionalNumber(raw, "threads", label),
+    cpuMoe: readOptionalBoolean(raw, "cpuMoe", label),
+    moeCacheMib: readOptionalNumber(raw, "moeCacheMib", label),
+    moeCacheCpuShare: readOptionalNumber(raw, "moeCacheCpuShare", label),
+    loadMode: readOptionalString(raw, "loadMode", label),
+    lazyMode: readOptionalString(raw, "lazyMode", label),
+    overrideTensors: readOptionalStringArray(raw, "overrideTensors", label),
+    cacheRam: readOptionalNumber(raw, "cacheRam", label),
+    jinja: readOptionalBoolean(raw, "jinja", label),
+    reasoningFormat: readOptionalString(raw, "reasoningFormat", label),
+    temperature: readOptionalNumber(raw, "temperature", label),
+    topP: readOptionalNumber(raw, "topP", label),
+    topK: readOptionalNumber(raw, "topK", label),
+    minP: readOptionalNumber(raw, "minP", label),
+    extraArgs: readOptionalStringArray(raw, "extraArgs", label),
+  };
+}
+
+/**
+ * Parses and validates the master YAML configuration text.
+ */
+export function parseConfigYaml(rawYaml: string): T3LocalConfig {
+  let parsed: unknown;
+  try {
+    parsed = Bun.YAML.parse(rawYaml);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ConfigError(`Failed to parse YAML: ${message}`);
+  }
+
+  const root = asRecord(parsed, "config");
+
+  const daemonRaw =
+    root.daemon === undefined ? {} : asRecord(root.daemon, "daemon");
+  const startupTimeoutMs =
+    readOptionalNumber(daemonRaw, "startupTimeoutMs", "daemon") ?? 120_000;
+  if (startupTimeoutMs <= 0) {
+    throw new ConfigError("daemon.startupTimeoutMs must be greater than 0");
+  }
+
+  const daemon: DaemonConfig = {
+    host: readOptionalString(daemonRaw, "host", "daemon") ?? "127.0.0.1",
+    port: readPort(daemonRaw, "port", 11435, "daemon"),
+    startupTimeoutMs,
+  };
+
+  const serversRaw =
+    root.servers === undefined ? {} : asRecord(root.servers, "servers");
+  const llamaRaw =
+    serversRaw.llamaServer === undefined
+      ? {}
+      : asRecord(serversRaw.llamaServer, "servers.llamaServer");
+
+  const llamaServer: LlamaServerBinaryConfig = {
+    binaryPath:
+      readOptionalString(llamaRaw, "binaryPath", "servers.llamaServer") ??
+      "llama-server",
+    host:
+      readOptionalString(llamaRaw, "host", "servers.llamaServer") ??
+      "127.0.0.1",
+    port: readPort(llamaRaw, "port", 11436, "servers.llamaServer"),
+  };
+
+  const profilesRaw = asRecord(root.profiles, "profiles");
+  const profiles: Record<string, LaunchProfile> = {};
+  for (const [id, profileValue] of Object.entries(profilesRaw)) {
+    if (id.trim() === "") {
+      throw new ConfigError("profiles cannot contain an empty profile key");
+    }
+    profiles[id] = parseLaunchProfile(id, profileValue);
+  }
+
+  if (Object.keys(profiles).length === 0) {
+    throw new ConfigError("profiles must define at least one Launch Profile");
+  }
+
+  return {
+    daemon,
+    servers: { llamaServer },
+    profiles,
+  };
+}
+
+/**
+ * Loads and validates the master YAML configuration from disk.
+ */
+export async function loadConfig(configPath?: string): Promise<T3LocalConfig> {
+  const targetPath = configPath ? path.resolve(configPath) : resolveConfigPath();
+  const file = Bun.file(targetPath);
+  if (!(await file.exists())) {
+    throw new ConfigError(`Config file not found at ${targetPath}`);
+  }
+  const rawYaml = await file.text();
+  return parseConfigYaml(rawYaml);
+}

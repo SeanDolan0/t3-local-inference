@@ -1,0 +1,227 @@
+import type { Server } from "bun";
+import type { T3LocalConfig } from "../config.ts";
+import type { ServerSpawner } from "../adapters/inference-server.ts";
+import { InferenceStartupError, SlotCoordinator } from "./lifecycle.ts";
+
+export interface ProxyDaemonOptions {
+  config: T3LocalConfig;
+  spawner?: ServerSpawner;
+  fetchImpl?: typeof fetch;
+  pollIntervalMs?: number;
+}
+
+export interface ProxyDaemon {
+  readonly url: string;
+  readonly port: number;
+  stop(): Promise<void>;
+}
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailers",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  "content-length",
+]);
+
+function openAiErrorResponse(
+  status: number,
+  message: string,
+  type: string,
+  code: string,
+  param: string | null = null,
+): Response {
+  return Response.json(
+    {
+      error: {
+        message,
+        type,
+        param,
+        code,
+      },
+    },
+    { status },
+  );
+}
+
+function filterHeaders(source: Headers): Headers {
+  const filtered = new Headers();
+  for (const [key, value] of source.entries()) {
+    if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
+      filtered.set(key, value);
+    }
+  }
+  return filtered;
+}
+
+function buildModelsListPayload(config: T3LocalConfig) {
+  const created = Math.floor(Date.now() / 1000);
+  return {
+    object: "list",
+    data: Object.values(config.profiles).map((profile) => ({
+      id: profile.id,
+      object: "model",
+      created,
+      owned_by: "t3-local",
+    })),
+  };
+}
+
+async function handleChatCompletions(
+  request: Request,
+  config: T3LocalConfig,
+  coordinator: SlotCoordinator,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const rawBody = await request.text();
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    return openAiErrorResponse(
+      400,
+      "Request body must be valid JSON",
+      "invalid_request_error",
+      "invalid_json",
+    );
+  }
+
+  if (
+    typeof parsedBody !== "object" ||
+    parsedBody === null ||
+    Array.isArray(parsedBody)
+  ) {
+    return openAiErrorResponse(
+      400,
+      "Request body must be a JSON object",
+      "invalid_request_error",
+      "invalid_request",
+    );
+  }
+
+  const modelId = (parsedBody as Record<string, unknown>).model;
+  if (typeof modelId !== "string" || modelId.trim() === "") {
+    return openAiErrorResponse(
+      400,
+      "Missing required 'model' field",
+      "invalid_request_error",
+      "missing_model",
+      "model",
+    );
+  }
+
+  const profile = config.profiles[modelId];
+  if (!profile) {
+    return openAiErrorResponse(
+      404,
+      `Unknown model '${modelId}'. Check your t3-local Launch Profiles.`,
+      "invalid_request_error",
+      "model_not_found",
+      "model",
+    );
+  }
+
+  let baseUrl: string;
+  try {
+    const spec = await coordinator.ensureReady(profile);
+    baseUrl = spec.baseUrl;
+  } catch (error) {
+    const message =
+      error instanceof InferenceStartupError
+        ? error.message
+        : `Failed to start Inference Server for '${modelId}'`;
+    return openAiErrorResponse(502, message, "server_error", "server_startup_failed");
+  }
+
+  const upstreamHeaders = filterHeaders(request.headers);
+  if (!upstreamHeaders.has("content-type")) {
+    upstreamHeaders.set("content-type", "application/json");
+  }
+
+  try {
+    const upstreamResponse = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: upstreamHeaders,
+      body: rawBody,
+      signal: request.signal,
+    });
+
+    return new Response(upstreamResponse.body, {
+      status: upstreamResponse.status,
+      statusText: upstreamResponse.statusText,
+      headers: filterHeaders(upstreamResponse.headers),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return openAiErrorResponse(
+      502,
+      `Upstream Inference Server request failed: ${message}`,
+      "server_error",
+      "upstream_error",
+    );
+  }
+}
+
+/**
+ * Starts the OpenAI-compatible Proxy Daemon bound to the configured loopback host and port.
+ */
+export function startProxyDaemon(options: ProxyDaemonOptions): ProxyDaemon {
+  const { config } = options;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const coordinator = new SlotCoordinator({
+    config,
+    spawner: options.spawner,
+    fetchImpl,
+    pollIntervalMs: options.pollIntervalMs,
+  });
+
+  const server: Server<undefined> = Bun.serve({
+    hostname: config.daemon.host,
+    port: config.daemon.port,
+    // Disable Bun's 10s idle timeout so long SSE model generations never drop mid-stream.
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+
+      if (request.method === "GET" && url.pathname === "/health") {
+        return Response.json({
+          status: "ok",
+          state: coordinator.state,
+          activeProfile: coordinator.currentProfileId,
+        });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/models") {
+        return Response.json(buildModelsListPayload(config));
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
+        return handleChatCompletions(request, config, coordinator, fetchImpl);
+      }
+
+      return openAiErrorResponse(
+        404,
+        `Unsupported route ${request.method} ${url.pathname}`,
+        "invalid_request_error",
+        "not_found",
+      );
+    },
+  });
+
+  const boundPort = server.port ?? config.daemon.port;
+  const url = `http://${config.daemon.host}:${boundPort}`;
+
+  return {
+    url,
+    port: boundPort,
+    async stop() {
+      server.stop(true);
+      await coordinator.shutdown();
+    },
+  };
+}
