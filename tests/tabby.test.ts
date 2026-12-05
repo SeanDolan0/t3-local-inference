@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import type {
@@ -279,7 +281,7 @@ profiles:
     expect(cfg.servers.tabbyApi?.pythonPath).toBe(TABBY_API_DEFAULTS.pythonPath);
     expect(cfg.servers.tabbyApi?.entryScript).toBe("main.py");
     expect(cfg.servers.tabbyApi?.workingDir).toBe(
-      "/home/seand/.local/opt/tabbyAPI",
+      path.join(os.homedir(), ".local/opt/tabbyAPI"),
     );
     expect(cfg.servers.tabbyApi?.host).toBe("127.0.0.1");
     expect(cfg.servers.tabbyApi?.port).toBe(11_437);
