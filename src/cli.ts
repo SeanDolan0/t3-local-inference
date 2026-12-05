@@ -16,6 +16,8 @@ import {
   type SyncPaths,
 } from "./sync/index.ts";
 import { scanModels } from "./scan/index.ts";
+import { runDoctor } from "./doctor/doctor.ts";
+import { createDoctorDeps, type DoctorDeps } from "./doctor/types.ts";
 
 export interface CliIo {
   stdout(line: string): void;
@@ -25,6 +27,12 @@ export interface CliIo {
 export interface RunCliOptions {
   /** Injectable Agent Harness config paths, primarily for tests. */
   syncPaths?: Partial<SyncPaths>;
+  /** Injectable doctor dependencies, primarily for tests. */
+  doctorDeps?: DoctorDeps;
+}
+
+function isDoctorDeps(value: RunCliOptions | DoctorDeps): value is DoctorDeps {
+  return "t3SettingsPath" in value && "systemdUnitPath" in value;
 }
 
 const DEFAULT_IO: CliIo = {
@@ -45,6 +53,7 @@ Usage:
   t3-local unload [--config <path>] [--url <daemonUrl>]
   t3-local pin [--config <path>] [--url <daemonUrl>]
   t3-local unpin [--config <path>] [--url <daemonUrl>]
+  t3-local doctor [--config <path>] [--fix]
   t3-local --help
 
 Options:
@@ -56,6 +65,7 @@ Options:
   --only <targets>    Comma-separated sync targets: pi, opencode, omp (sync only)
   --models-dir <dir>  Directory to scan for local models (default: ~/.local/share/models)
   --dry-run           Preview sync or scan changes without writing files
+  --fix               Enable doctor automated repairs (provider enable + systemd unit install)
   -h, --help          Show this help message`;
 
 function parseFlagValue(args: string[], index: number, flag: string): string {
@@ -366,14 +376,58 @@ async function runScan(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function runDoctorCommand(
+  args: string[],
+  io: CliIo,
+  doctorDeps: DoctorDeps | undefined,
+): Promise<number> {
+  let configPath: string | undefined;
+  let fix = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--config") {
+      configPath = parseFlagValue(args, i, arg);
+      i += 1;
+    } else if (arg === "--fix") {
+      fix = true;
+    } else if (arg === "-h" || arg === "--help") {
+      io.stdout(HELP_TEXT);
+      return 0;
+    } else {
+      throw new Error(`Unknown option '${arg}'`);
+    }
+  }
+
+  const deps = doctorDeps ?? createDoctorDeps();
+  const effectiveDeps = configPath ? { ...deps, configPath } : deps;
+  const outcome = await runDoctor(effectiveDeps, { fix });
+
+  for (const entry of outcome.checks) {
+    io.stdout(`${entry.status.toUpperCase().padEnd(7)} ${entry.id}: ${entry.message}`);
+  }
+
+  if (outcome.fixes) {
+    for (const action of outcome.fixes.systemctlActions) {
+      io.stdout(`systemctl ${action.join(" ")}`);
+    }
+  }
+
+  return outcome.exitCode;
+}
+
 /**
  * Executes CLI commands; returns an exit code or running ProxyDaemon handle.
  */
 export async function runCli(
   argv: string[],
   io: CliIo = DEFAULT_IO,
-  options: RunCliOptions = {},
+  optionsOrDoctorDeps: RunCliOptions | DoctorDeps = {},
 ): Promise<number | ProxyDaemon> {
+  const options: RunCliOptions = isDoctorDeps(optionsOrDoctorDeps)
+    ? { doctorDeps: optionsOrDoctorDeps }
+    : optionsOrDoctorDeps;
+  const doctorDeps = options.doctorDeps;
   const [command, ...rest] = argv;
 
   if (!command || command === "-h" || command === "--help") {
@@ -415,6 +469,10 @@ export async function runCli(
 
     if (command === "unpin") {
       return await runPin(rest, io, false);
+    }
+
+    if (command === "doctor") {
+      return await runDoctorCommand(rest, io, doctorDeps);
     }
 
     io.stderr(`Unknown command '${command}'. Run 't3-local --help' for usage.`);
