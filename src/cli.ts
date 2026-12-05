@@ -15,6 +15,7 @@ import {
   type HarnessTarget,
   type SyncPaths,
 } from "./sync/index.ts";
+import { scanModels } from "./scan/index.ts";
 
 export interface CliIo {
   stdout(line: string): void;
@@ -38,6 +39,7 @@ const HELP_TEXT = `t3-local: On-demand local Inference Server Proxy Daemon for T
 Usage:
   t3-local serve [--config <path>] [--host <host>] [--port <port>]
   t3-local sync [--config <path>] [--only <pi,opencode,omp>] [--dry-run]
+  t3-local scan [--config <path>] [--models-dir <dir>] [--dry-run]
   t3-local status [--config <path>] [--url <daemonUrl>] [--json]
   t3-local load <model> [--config <path>] [--url <daemonUrl>]
   t3-local unload [--config <path>] [--url <daemonUrl>]
@@ -46,14 +48,15 @@ Usage:
   t3-local --help
 
 Options:
-  --config <path>   Path to config.yaml (default: ${resolveConfigPath()})
-  --url <url>       Proxy Daemon base URL (default: from config, else ${DEFAULT_DAEMON_URL})
-  --json            Emit machine-readable JSON (status only)
-  --host <host>     Override daemon bind host (serve only)
-  --port <port>     Override daemon bind port (serve only)
-  --only <targets>  Comma-separated sync targets: pi, opencode, omp (sync only)
-  --dry-run         Show sync changes without writing Agent Harness configs (sync only)
-  -h, --help        Show this help message`;
+  --config <path>     Path to config.yaml (default: ${resolveConfigPath()})
+  --url <url>         Proxy Daemon base URL (default: from config, else ${DEFAULT_DAEMON_URL})
+  --json              Emit machine-readable JSON (status only)
+  --host <host>       Override daemon bind host (serve only)
+  --port <port>       Override daemon bind port (serve only)
+  --only <targets>    Comma-separated sync targets: pi, opencode, omp (sync only)
+  --models-dir <dir>  Directory to scan for local models (default: ~/.local/share/models)
+  --dry-run           Preview sync or scan changes without writing files
+  -h, --help          Show this help message`;
 
 function parseFlagValue(args: string[], index: number, flag: string): string {
   const next = args[index + 1];
@@ -314,6 +317,55 @@ async function runSync(
   return 0;
 }
 
+async function runScan(args: string[], io: CliIo): Promise<number> {
+  let configPath: string | undefined;
+  let modelsDir: string | undefined;
+  let dryRun = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--config") {
+      configPath = parseFlagValue(args, i, arg);
+      i += 1;
+    } else if (arg === "--models-dir") {
+      modelsDir = parseFlagValue(args, i, arg);
+      i += 1;
+    } else if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "-h" || arg === "--help") {
+      io.stdout(HELP_TEXT);
+      return 0;
+    } else {
+      throw new Error(`Unknown option '${arg}'`);
+    }
+  }
+
+  const result = await scanModels({
+    configPath,
+    modelsDir,
+    dryRun,
+    log: (line) => io.stdout(line),
+  });
+
+  io.stdout(`t3-local scan: scanned ${result.modelsDir}`);
+  io.stdout(
+    `t3-local scan: discovered ${result.discovered.length} model(s), added ${result.added.length}, skipped ${result.skipped.length}`,
+  );
+  for (const model of result.discovered) {
+    const added = result.added.includes(model);
+    const skipped = result.skipped.some((item) => item.model === model);
+    const marker = added ? "+" : skipped ? "-" : " ";
+    const context = model.contextWindow
+      ? `, contextWindow=${model.contextWindow}`
+      : "";
+    io.stdout(
+      `  ${marker} ${model.id} [${model.kind}] ${model.path}${context}`,
+    );
+  }
+  io.stdout(`t3-local scan: wrote=${result.wrote} dryRun=${result.dryRun}`);
+  return 0;
+}
+
 /**
  * Executes CLI commands; returns an exit code or running ProxyDaemon handle.
  */
@@ -335,6 +387,9 @@ export async function runCli(
     }
     if (command === "sync") {
       return await runSync(rest, io, options);
+    }
+    if (command === "scan") {
+      return await runScan(rest, io);
     }
 
     if (rest.includes("-h") || rest.includes("--help")) {

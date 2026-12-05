@@ -118,6 +118,7 @@ export interface T3LocalConfig {
     tabbyApi?: TabbyApiServerConfig;
   };
   profiles: Record<string, LaunchProfile>;
+  modelsDir?: string;
 }
 
 /** Raised when master YAML configuration is missing, malformed, or invalid. */
@@ -567,10 +568,15 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
     );
   }
 
+  const modelsDir =
+    readOptionalString(root, "modelsDir", "config") ??
+    path.join(os.homedir(), ".local/share/models");
+
   return {
     daemon,
     servers: { llamaServer, tabbyApi },
     profiles,
+    modelsDir,
   };
 }
 
