@@ -66,6 +66,150 @@ function filterHeaders(source: Headers): Headers {
   return filtered;
 }
 
+function buildControlStatusPayload(
+  config: T3LocalConfig,
+  coordinator: SlotCoordinator,
+) {
+  return {
+    ...coordinator.getStatus(),
+    profiles: Object.keys(config.profiles),
+  };
+}
+
+async function readJsonObject(
+  request: Request,
+): Promise<Record<string, unknown> | Response> {
+  const rawBody = await request.text();
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    return openAiErrorResponse(
+      400,
+      "Request body must be valid JSON",
+      "invalid_request_error",
+      "invalid_json",
+    );
+  }
+
+  if (
+    typeof parsedBody !== "object" ||
+    parsedBody === null ||
+    Array.isArray(parsedBody)
+  ) {
+    return openAiErrorResponse(
+      400,
+      "Request body must be a JSON object",
+      "invalid_request_error",
+      "invalid_request",
+    );
+  }
+
+  return parsedBody as Record<string, unknown>;
+}
+
+function controlStartupErrorResponse(
+  error: unknown,
+  modelId: string,
+): Response {
+  if (error instanceof SwapQueueTimeoutError) {
+    return openAiErrorResponse(
+      503,
+      error.message,
+      "server_error",
+      "queue_timeout",
+    );
+  }
+  const message =
+    error instanceof InferenceStartupError
+      ? error.message
+      : `Failed to start Inference Server for '${modelId}'`;
+  return openAiErrorResponse(
+    502,
+    message,
+    "server_error",
+    "server_startup_failed",
+  );
+}
+
+async function handleControlLoad(
+  request: Request,
+  config: T3LocalConfig,
+  coordinator: SlotCoordinator,
+): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
+
+  const modelId = body.model;
+  if (typeof modelId !== "string" || modelId.trim() === "") {
+    return openAiErrorResponse(
+      400,
+      "Missing required 'model' field",
+      "invalid_request_error",
+      "missing_model",
+      "model",
+    );
+  }
+
+  const profile = config.profiles[modelId];
+  if (!profile) {
+    return openAiErrorResponse(
+      404,
+      `Unknown model '${modelId}'. Check your t3-local Launch Profiles.`,
+      "invalid_request_error",
+      "model_not_found",
+      "model",
+    );
+  }
+
+  try {
+    await coordinator.load(profile);
+  } catch (error) {
+    return controlStartupErrorResponse(error, modelId);
+  }
+
+  return Response.json(buildControlStatusPayload(config, coordinator));
+}
+
+async function handleControlUnload(
+  config: T3LocalConfig,
+  coordinator: SlotCoordinator,
+): Promise<Response> {
+  try {
+    await coordinator.unload();
+  } catch (error) {
+    return controlStartupErrorResponse(
+      error,
+      coordinator.currentProfileId ?? "active model",
+    );
+  }
+
+  return Response.json(buildControlStatusPayload(config, coordinator));
+}
+
+async function handleControlPin(
+  request: Request,
+  config: T3LocalConfig,
+  coordinator: SlotCoordinator,
+): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
+
+  const pinned = body.pinned;
+  if (typeof pinned !== "boolean") {
+    return openAiErrorResponse(
+      400,
+      "Missing required boolean 'pinned' field",
+      "invalid_request_error",
+      "invalid_pinned",
+      "pinned",
+    );
+  }
+
+  coordinator.setPinned(pinned);
+  return Response.json(buildControlStatusPayload(config, coordinator));
+}
+
 function buildModelsListPayload(config: T3LocalConfig) {
   const created = Math.floor(Date.now() / 1000);
   return {
@@ -297,6 +441,22 @@ export function startProxyDaemon(options: ProxyDaemonOptions): ProxyDaemon {
           status: "ok",
           ...coordinator.getStatus(),
         });
+      }
+
+      if (request.method === "GET" && url.pathname === "/_t3-local/status") {
+        return Response.json(buildControlStatusPayload(config, coordinator));
+      }
+
+      if (request.method === "POST" && url.pathname === "/_t3-local/load") {
+        return handleControlLoad(request, config, coordinator);
+      }
+
+      if (request.method === "POST" && url.pathname === "/_t3-local/unload") {
+        return handleControlUnload(config, coordinator);
+      }
+
+      if (request.method === "POST" && url.pathname === "/_t3-local/pin") {
+        return handleControlPin(request, config, coordinator);
       }
 
       if (request.method === "GET" && url.pathname === "/v1/models") {
