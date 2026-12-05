@@ -15,6 +15,12 @@ export interface LlamaServerBinaryConfig {
   port: number;
 }
 
+export interface TabbyApiBinaryConfig {
+  binaryPath: string;
+  host: string;
+  port: number;
+}
+
 export interface LaunchProfile {
   id: string;
   server: InferenceServerKind;
@@ -46,6 +52,7 @@ export interface T3LocalConfig {
   daemon: DaemonConfig;
   servers: {
     llamaServer: LlamaServerBinaryConfig;
+    tabbyAPI?: TabbyApiBinaryConfig;
   };
   profiles: Record<string, LaunchProfile>;
 }
