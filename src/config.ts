@@ -15,11 +15,36 @@ export interface LlamaServerBinaryConfig {
   port: number;
 }
 
+export type LaunchProfileInput = "text" | "image";
+
+export type LaunchProfileApi = "openai-completions" | "openai-responses";
+
+export interface LaunchProfileThinking {
+  mode?: string;
+  efforts?: string[];
+  defaultLevel?: string;
+}
+
+export interface LaunchProfileCompat {
+  supportsDeveloperRole?: boolean;
+  supportsUsageInStreaming?: boolean;
+  supportsReasoningEffort?: boolean;
+  reasoningEffortMap?: Record<string, string>;
+  reasoningContentField?: string;
+}
+
 export interface LaunchProfile {
   id: string;
   server: InferenceServerKind;
   modelPath: string;
   alias?: string;
+  name?: string;
+  reasoning?: boolean;
+  toolCall?: boolean;
+  input?: LaunchProfileInput[];
+  api?: LaunchProfileApi;
+  thinking?: LaunchProfileThinking;
+  compat?: LaunchProfileCompat;
   contextWindow?: number;
   maxTokens?: number;
   gpuLayers?: number;
@@ -160,6 +185,125 @@ function readOptionalStringArray(
   return [...value];
 }
 
+function readOptionalStringMap(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): Record<string, string> | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  const record = asRecord(value, `${label}.${key}`);
+  const result: Record<string, string> = {};
+  for (const [entryKey, entryValue] of Object.entries(record)) {
+    if (typeof entryValue !== "string") {
+      throw new ConfigError(
+        `${label}.${key}.${entryKey} must be a string`,
+      );
+    }
+    result[entryKey] = entryValue;
+  }
+  return result;
+}
+
+function parseProfileInput(
+  raw: Record<string, unknown>,
+  label: string,
+): LaunchProfileInput[] | undefined {
+  const value = raw.input;
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => item !== "text" && item !== "image")
+  ) {
+    throw new ConfigError(
+      `${label}.input must be an array containing only "text" or "image"`,
+    );
+  }
+  const result: LaunchProfileInput[] = [];
+  for (const item of value as LaunchProfileInput[]) {
+    if (!result.includes(item)) result.push(item);
+  }
+  return result;
+}
+
+function parseProfileApi(
+  raw: Record<string, unknown>,
+  label: string,
+): LaunchProfileApi | undefined {
+  const value = raw.api;
+  if (value === undefined) return undefined;
+  if (value !== "openai-completions" && value !== "openai-responses") {
+    throw new ConfigError(
+      `${label}.api must be "openai-completions" or "openai-responses"`,
+    );
+  }
+  return value;
+}
+
+function parseProfileThinking(
+  raw: Record<string, unknown>,
+  label: string,
+): LaunchProfileThinking | undefined {
+  if (raw.thinking === undefined) return undefined;
+  const thinking = asRecord(raw.thinking, `${label}.thinking`);
+  const mode = readOptionalString(thinking, "mode", `${label}.thinking`);
+  const efforts = readOptionalStringArray(
+    thinking,
+    "efforts",
+    `${label}.thinking`,
+  );
+  const defaultLevel = readOptionalString(
+    thinking,
+    "defaultLevel",
+    `${label}.thinking`,
+  );
+  return {
+    ...(mode !== undefined ? { mode } : {}),
+    ...(efforts !== undefined ? { efforts } : {}),
+    ...(defaultLevel !== undefined ? { defaultLevel } : {}),
+  };
+}
+
+function parseProfileCompat(
+  raw: Record<string, unknown>,
+  label: string,
+): LaunchProfileCompat | undefined {
+  if (raw.compat === undefined) return undefined;
+  const compat = asRecord(raw.compat, `${label}.compat`);
+  const supportsDeveloperRole = readOptionalBoolean(
+    compat,
+    "supportsDeveloperRole",
+    `${label}.compat`,
+  );
+  const supportsUsageInStreaming = readOptionalBoolean(
+    compat,
+    "supportsUsageInStreaming",
+    `${label}.compat`,
+  );
+  const supportsReasoningEffort = readOptionalBoolean(
+    compat,
+    "supportsReasoningEffort",
+    `${label}.compat`,
+  );
+  const reasoningEffortMap = readOptionalStringMap(
+    compat,
+    "reasoningEffortMap",
+    `${label}.compat`,
+  );
+  const reasoningContentField = readOptionalString(
+    compat,
+    "reasoningContentField",
+    `${label}.compat`,
+  );
+  return {
+    ...(supportsDeveloperRole !== undefined ? { supportsDeveloperRole } : {}),
+    ...(supportsUsageInStreaming !== undefined ? { supportsUsageInStreaming } : {}),
+    ...(supportsReasoningEffort !== undefined ? { supportsReasoningEffort } : {}),
+    ...(reasoningEffortMap !== undefined ? { reasoningEffortMap } : {}),
+    ...(reasoningContentField !== undefined ? { reasoningContentField } : {}),
+  };
+}
+
 function parseFlashAttn(
   raw: Record<string, unknown>,
   label: string,
@@ -185,6 +329,13 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     server,
     modelPath: readRequiredString(raw, "modelPath", label),
     alias: readOptionalString(raw, "alias", label),
+    name: readOptionalString(raw, "name", label),
+    reasoning: readOptionalBoolean(raw, "reasoning", label),
+    toolCall: readOptionalBoolean(raw, "toolCall", label),
+    input: parseProfileInput(raw, label) ?? ["text"],
+    api: parseProfileApi(raw, label) ?? "openai-completions",
+    thinking: parseProfileThinking(raw, label),
+    compat: parseProfileCompat(raw, label),
     contextWindow: readOptionalNumber(raw, "contextWindow", label),
     maxTokens: readOptionalNumber(raw, "maxTokens", label),
     gpuLayers: readOptionalNumber(raw, "gpuLayers", label),
