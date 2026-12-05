@@ -48,6 +48,7 @@ export interface T3LocalConfig {
     llamaServer: LlamaServerBinaryConfig;
   };
   profiles: Record<string, LaunchProfile>;
+  modelsDir?: string;
 }
 
 /** Raised when master YAML configuration is missing, malformed, or invalid. */
@@ -266,10 +267,15 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
     throw new ConfigError("profiles must define at least one Launch Profile");
   }
 
+  const modelsDir =
+    readOptionalString(root, "modelsDir", "config") ??
+    path.join(os.homedir(), ".local/share/models");
+
   return {
     daemon,
     servers: { llamaServer },
     profiles,
+    modelsDir,
   };
 }
 
