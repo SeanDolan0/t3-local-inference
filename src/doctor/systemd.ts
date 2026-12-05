@@ -12,13 +12,16 @@ export function defaultServeCommand(): string[] {
   if (binEnv) return [binEnv, "serve"];
 
   const entryArg = process.argv[1];
+  if (entryArg?.startsWith("/$bunfs/")) {
+    return [process.execPath, "serve"];
+  }
   if (entryArg?.endsWith("cli.ts")) {
     // Running from source via Bun: <bun> <src/cli.ts> serve
     return [process.execPath, entryArg, "serve"];
   }
   if (entryArg) {
     // Running the compiled binary: <binary> serve
-    return [entryArg];
+    return [entryArg, "serve"];
   }
 
   return [T3_LOCAL_SYSTEMCTL_NAME, "serve"];

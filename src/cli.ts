@@ -219,33 +219,53 @@ async function runPin(args: string[], io: CliIo, pinned: boolean): Promise<numbe
   return 0;
 }
 
-async function runServe(args: string[], io: CliIo): Promise<ProxyDaemon | number> {
+function parseCommandFlags(
+  args: string[],
+  spec: { valueFlags?: readonly string[]; boolFlags?: readonly string[] },
+): {
+  configPath?: string;
+  values: Record<string, string[]>;
+  bools: Set<string>;
+} {
   let configPath: string | undefined;
-  let hostOverride: string | undefined;
-  let portOverride: number | undefined;
+  const values: Record<string, string[]> = {};
+  const bools = new Set<string>();
+  const allowedValues = new Set(["--config", ...(spec.valueFlags ?? [])]);
+  const allowedBools = new Set(spec.boolFlags ?? []);
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
-    if (arg === "--config") {
-      configPath = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--host") {
-      hostOverride = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--port") {
-      const rawPort = parseFlagValue(args, i, arg);
-      const parsedPort = Number(rawPort);
-      if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-        throw new Error(`Invalid port '${rawPort}'`);
+    if (allowedValues.has(arg)) {
+      const value = parseFlagValue(args, i, arg);
+      if (arg === "--config") {
+        configPath = value;
+      } else {
+        (values[arg] ??= []).push(value);
       }
-      portOverride = parsedPort;
       i += 1;
-    } else if (arg === "-h" || arg === "--help") {
-      io.stdout(HELP_TEXT);
-      return 0;
+    } else if (allowedBools.has(arg)) {
+      bools.add(arg);
     } else {
       throw new Error(`Unknown option '${arg}'`);
     }
+  }
+
+  return { configPath, values, bools };
+}
+
+async function runServe(args: string[], io: CliIo): Promise<ProxyDaemon> {
+  const { configPath, values } = parseCommandFlags(args, {
+    valueFlags: ["--host", "--port"],
+  });
+  const hostOverride = values["--host"]?.at(-1);
+  const rawPort = values["--port"]?.at(-1);
+  let portOverride: number | undefined;
+  if (rawPort !== undefined) {
+    const parsedPort = Number(rawPort);
+    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+      throw new Error(`Invalid port '${rawPort}'`);
+    }
+    portOverride = parsedPort;
   }
 
   const config = await loadConfig(configPath);
@@ -282,26 +302,18 @@ async function runSync(
   io: CliIo,
   options: RunCliOptions,
 ): Promise<number> {
-  let configPath: string | undefined;
+  const { configPath, values, bools } = parseCommandFlags(args, {
+    valueFlags: ["--only"],
+    boolFlags: ["--dry-run"],
+  });
+  const onlyChunks = values["--only"];
   let only: HarnessTarget[] | undefined;
-  let dryRun = false;
-
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (arg === "--config") {
-      configPath = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--only") {
-      const parsed = parseSyncTargets(parseFlagValue(args, i, arg));
-      only = [...(only ?? []), ...parsed.filter((target) => !only?.includes(target))];
-      i += 1;
-    } else if (arg === "--dry-run") {
-      dryRun = true;
-    } else if (arg === "-h" || arg === "--help") {
-      io.stdout(HELP_TEXT);
-      return 0;
-    } else {
-      throw new Error(`Unknown option '${arg}'`);
+  if (onlyChunks) {
+    only = [];
+    for (const chunk of onlyChunks) {
+      for (const target of parseSyncTargets(chunk)) {
+        if (!only.includes(target)) only.push(target);
+      }
     }
   }
 
@@ -310,7 +322,7 @@ async function runSync(
     config,
     paths: options.syncPaths,
     only,
-    dryRun,
+    dryRun: bools.has("--dry-run"),
   });
 
   for (const result of results) {
@@ -328,32 +340,15 @@ async function runSync(
 }
 
 async function runScan(args: string[], io: CliIo): Promise<number> {
-  let configPath: string | undefined;
-  let modelsDir: string | undefined;
-  let dryRun = false;
-
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (arg === "--config") {
-      configPath = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--models-dir") {
-      modelsDir = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--dry-run") {
-      dryRun = true;
-    } else if (arg === "-h" || arg === "--help") {
-      io.stdout(HELP_TEXT);
-      return 0;
-    } else {
-      throw new Error(`Unknown option '${arg}'`);
-    }
-  }
+  const { configPath, values, bools } = parseCommandFlags(args, {
+    valueFlags: ["--models-dir"],
+    boolFlags: ["--dry-run"],
+  });
 
   const result = await scanModels({
     configPath,
-    modelsDir,
-    dryRun,
+    modelsDir: values["--models-dir"]?.at(-1),
+    dryRun: bools.has("--dry-run"),
     log: (line) => io.stdout(line),
   });
 
@@ -381,27 +376,13 @@ async function runDoctorCommand(
   io: CliIo,
   doctorDeps: DoctorDeps | undefined,
 ): Promise<number> {
-  let configPath: string | undefined;
-  let fix = false;
-
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (arg === "--config") {
-      configPath = parseFlagValue(args, i, arg);
-      i += 1;
-    } else if (arg === "--fix") {
-      fix = true;
-    } else if (arg === "-h" || arg === "--help") {
-      io.stdout(HELP_TEXT);
-      return 0;
-    } else {
-      throw new Error(`Unknown option '${arg}'`);
-    }
-  }
+  const { configPath, bools } = parseCommandFlags(args, {
+    boolFlags: ["--fix"],
+  });
 
   const deps = doctorDeps ?? createDoctorDeps();
   const effectiveDeps = configPath ? { ...deps, configPath } : deps;
-  const outcome = await runDoctor(effectiveDeps, { fix });
+  const outcome = await runDoctor(effectiveDeps, { fix: bools.has("--fix") });
 
   for (const entry of outcome.checks) {
     io.stdout(`${entry.status.toUpperCase().padEnd(7)} ${entry.id}: ${entry.message}`);
@@ -436,6 +417,10 @@ export async function runCli(
   }
 
   try {
+    if (rest.includes("-h") || rest.includes("--help")) {
+      io.stdout(HELP_TEXT);
+      return 0;
+    }
     if (command === "serve") {
       return await runServe(rest, io);
     }
@@ -444,11 +429,6 @@ export async function runCli(
     }
     if (command === "scan") {
       return await runScan(rest, io);
-    }
-
-    if (rest.includes("-h") || rest.includes("--help")) {
-      io.stdout(HELP_TEXT);
-      return 0;
     }
 
     if (command === "status") {

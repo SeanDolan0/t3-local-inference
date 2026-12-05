@@ -1,13 +1,8 @@
 import type { LaunchProfile, T3LocalConfig } from "../config.ts";
 import {
-  definedCompat,
-  MANAGED_API_KEY,
+  buildOpenAiCompatModel,
+  buildOpenAiCompatProvider,
   MANAGED_PROVIDER_ID,
-  profileApi,
-  profileCost,
-  profileDisplayName,
-  profileInput,
-  providerApi,
 } from "./shared.ts";
 import {
   SyncError,
@@ -52,14 +47,9 @@ function buildOmpModel(
   profile: LaunchProfile,
   providerLevelApi: string,
 ): Record<string, unknown> {
-  const model: Record<string, unknown> = {
-    id: profile.id,
-    name: profileDisplayName(profile),
-    reasoning: profile.reasoning ?? false,
-  };
-
+  const extra: Record<string, unknown> = {};
   if (profile.thinking) {
-    model.thinking = {
+    extra.thinking = {
       ...(profile.thinking.mode !== undefined
         ? { mode: profile.thinking.mode }
         : {}),
@@ -71,42 +61,17 @@ function buildOmpModel(
         : {}),
     };
   }
+  extra.supportsTools = profile.toolCall ?? true;
 
-  model.supportsTools = profile.toolCall ?? true;
-  model.input = profileInput(profile);
-
-  if (profile.api !== undefined && profile.api !== providerLevelApi) {
-    model.api = profile.api;
-  }
-  if (profile.contextWindow !== undefined) {
-    model.contextWindow = profile.contextWindow;
-  }
-  if (profile.maxTokens !== undefined) {
-    model.maxTokens = profile.maxTokens;
-  }
-
-  const compat = definedCompat(profile.compat);
-  if (compat) model.compat = compat;
-
-  model.cost = profileCost();
-  return model;
+  return buildOpenAiCompatModel(profile, providerLevelApi, extra);
 }
 
 export function buildOmpProvider(config: T3LocalConfig, baseUrl: string) {
-  const api = providerApi(config);
-  return {
-    baseUrl,
-    api,
-    apiKey: MANAGED_API_KEY,
-    models: Object.values(config.profiles).map((profile) =>
-      buildOmpModel(profile, api),
-    ),
-  };
+  return buildOpenAiCompatProvider(config, baseUrl, buildOmpModel);
 }
 
 export const ompWriter: HarnessWriter = {
   target: "omp",
-  displayName: "Oh My Pi",
   path(paths: SyncPaths) {
     return paths.omp;
   },

@@ -914,4 +914,57 @@ describe("SlotCoordinator single-slot swapping, queueing, pinning, and idle unlo
     const spawnOrder = harness.events.filter((e) => e.startsWith("spawn:"));
     expect(spawnOrder).toEqual(["spawn:model-a", "spawn:model-b", "spawn:model-c"]);
   });
+
+  test("tracks unhealthy state on unexpected process exit and records lastActivityAt", async () => {
+    const llamaPort = await findFreePort();
+    const config = makeMultiProfileConfig(llamaPort, { idleTimeoutMs: 0 });
+    const procs: Array<{ kill(sig?: number | NodeJS.Signals): void }> = [];
+    const baseHarness = createLifecycleHarness();
+
+    const daemon = startProxyDaemon({
+      config,
+      pollIntervalMs: 5,
+      spawner: (spec) => {
+        const proc = baseHarness.spawner(spec);
+        procs.push(proc);
+        return proc;
+      },
+    });
+    cleanupQueue.push(async () => {
+      await daemon.stop();
+      await baseHarness.stopAll();
+    });
+
+    expect(daemon.coordinator.getStatus().lastActivityAt).toBeNull();
+
+    const res = await fetch(`${daemon.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "model-a",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const statusAfterLoad = daemon.coordinator.getStatus();
+    expect(statusAfterLoad.state).toBe("ready");
+    expect(statusAfterLoad.lastActivityAt).not.toBeNull();
+
+    // Simulate an unexpected server crash while ready.
+    procs[0]!.kill("SIGKILL");
+    await Bun.sleep(15);
+    expect(daemon.coordinator.getStatus().state).toBe("unhealthy");
+
+    // Subsequent request recovers cleanly back to ready.
+    const retry = await fetch(`${daemon.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "model-a",
+        messages: [{ role: "user", content: "recover" }],
+      }),
+    });
+    expect(retry.status).toBe(200);
+    expect(daemon.coordinator.getStatus().state).toBe("ready");
+  });
 });

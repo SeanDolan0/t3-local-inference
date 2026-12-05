@@ -30,9 +30,9 @@ export interface TabbyApiServerConfig {
 
 /** Defaults used when `servers.tabbyApi` is omitted from the master config. */
 export const TABBY_API_DEFAULTS: Readonly<TabbyApiServerConfig> = {
-  pythonPath: "/home/seand/.local/opt/exllamav3-venv/bin/python",
+  pythonPath: path.join(os.homedir(), ".local/opt/exllamav3-venv/bin/python"),
   entryScript: "main.py",
-  workingDir: "/home/seand/.local/opt/tabbyAPI",
+  workingDir: path.join(os.homedir(), ".local/opt/tabbyAPI"),
   host: "127.0.0.1",
   port: 11437,
 };

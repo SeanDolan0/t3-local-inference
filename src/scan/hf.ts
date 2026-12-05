@@ -4,6 +4,7 @@ import { reasoningHint } from "./gguf.ts";
 
 export interface HfModelInfo {
   contextLength: number | undefined;
+  maxTokens: number | undefined;
   architecture: string | undefined;
   modelType: string | undefined;
   quantization: string | undefined;
@@ -12,6 +13,7 @@ export interface HfModelInfo {
 
 const EMPTY: HfModelInfo = {
   contextLength: undefined,
+  maxTokens: undefined,
   architecture: undefined,
   modelType: undefined,
   quantization: undefined,
@@ -29,34 +31,45 @@ function toFiniteNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-/**
- * Reads an EXL3 / HuggingFace `config.json` from a model directory and
- * extracts the metadata used for launch-profile scaffolding.
- *
- * EXL3 (ExLlamaV3) model directories are identified by a `config.json`
- * alongside `.safetensors` weight shards, typically with an EXL3
- * `quantization_config`.
- */
-export async function readHfConfig(
-  modelDir: string,
-): Promise<HfModelInfo> {
-  const configPath = path.join(modelDir, "config.json");
+async function readJsonRecord(
+  filePath: string,
+): Promise<Record<string, unknown> | null> {
   let raw: string;
   try {
-    raw = await fs.readFile(configPath, "utf8");
+    raw = await fs.readFile(filePath, "utf8");
   } catch {
-    return { ...EMPTY };
+    return null;
   }
 
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : null;
   } catch {
-    return { ...EMPTY };
+    return null;
   }
-  if (!isRecord(parsed)) return { ...EMPTY };
+}
 
-  const contextLength = toFiniteNumber(parsed.max_position_embeddings);
+/**
+ * Reads an EXL3 / HuggingFace `config.json` (plus optional `tokenizer_config.json`)
+ * from a model directory and extracts metadata for Launch Profile scaffolding.
+ */
+export async function readHfConfig(modelDir: string): Promise<HfModelInfo> {
+  const parsed = await readJsonRecord(path.join(modelDir, "config.json"));
+  if (!parsed) return { ...EMPTY };
+
+  const textConfig = isRecord(parsed.text_config) ? parsed.text_config : null;
+  const contextLength =
+    toFiniteNumber(parsed.max_position_embeddings) ??
+    (textConfig ? toFiniteNumber(textConfig.max_position_embeddings) : undefined);
+
+  const maxTokens =
+    toFiniteNumber(parsed.max_output_tokens) ??
+    toFiniteNumber(parsed.max_new_tokens) ??
+    (textConfig
+      ? (toFiniteNumber(textConfig.max_output_tokens) ??
+          toFiniteNumber(textConfig.max_new_tokens))
+      : undefined);
+
   const architectures = parsed.architectures;
   const architecture =
     Array.isArray(architectures) && typeof architectures[0] === "string"
@@ -70,17 +83,26 @@ export async function readHfConfig(
   if (isRecord(quantizationConfig)) {
     quantization =
       typeof quantizationConfig.quant_method === "string"
-        ? (quantizationConfig.quant_method as string)
+        ? quantizationConfig.quant_method
         : typeof quantizationConfig.version === "string"
           ? String(quantizationConfig.version)
           : undefined;
   }
 
-  const chatTemplate =
+  let chatTemplate =
     typeof parsed.chat_template === "string" ? parsed.chat_template : undefined;
+  if (!chatTemplate) {
+    const tokenizerCfg = await readJsonRecord(
+      path.join(modelDir, "tokenizer_config.json"),
+    );
+    if (tokenizerCfg && typeof tokenizerCfg.chat_template === "string") {
+      chatTemplate = tokenizerCfg.chat_template;
+    }
+  }
 
   return {
     contextLength,
+    maxTokens,
     architecture,
     modelType,
     quantization,

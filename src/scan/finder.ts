@@ -229,6 +229,7 @@ async function discoverHf(
     path: modelDir,
     kind: "exl3",
     contextWindow: info.contextLength,
+    maxTokens: info.maxTokens,
     architecture: info.architecture,
     quantization: info.quantization,
     reasoning: info.reasoning,

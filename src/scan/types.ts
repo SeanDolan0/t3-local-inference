@@ -11,6 +11,7 @@ export interface DiscoveredModel {
   path: string;
   kind: ModelKind;
   contextWindow?: number;
+  maxTokens?: number;
   architecture?: string;
   quantization?: string;
   reasoning?: boolean;

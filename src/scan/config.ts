@@ -13,10 +13,20 @@ import { normalizeModelId } from "./gguf.ts";
 
 const DEFAULT_MODELS_DIR = path.join(os.homedir(), ".local/share/models");
 
+function deriveDefaultMaxTokens(
+  contextWindow: number | undefined,
+  explicitMaxTokens: number | undefined,
+): number {
+  if (explicitMaxTokens !== undefined) return explicitMaxTokens;
+  if (contextWindow === undefined) return 8192;
+  if (contextWindow >= 131072) return 32768;
+  if (contextWindow >= 16384) return Math.min(16384, Math.floor(contextWindow / 4));
+  return Math.min(4096, contextWindow);
+}
+
 /**
  * Reads an existing config YAML file as a round-trip capable document so new
  * profiles can be added without touching or reformatting existing ones.
- * Returns null when the config file does not exist yet.
  */
 export async function readConfigDocument(
   configPath: string,
@@ -32,14 +42,14 @@ export async function readConfigDocument(
 }
 
 /**
- * Builds a Launch Profile candidate from a discovered model. The profile is
- * intentionally minimal: server, model path, alias, and context window. The
- * operator can refine hardware flags later.
+ * Builds a Launch Profile candidate from a discovered model with pre-populated
+ * context window, output limit, and reasoning defaults.
  */
 export function buildProfileCandidate(
   model: DiscoveredModel,
 ): ProfileCandidate {
   const isExl3 = model.kind === "exl3";
+  const maxTokens = deriveDefaultMaxTokens(model.contextWindow, model.maxTokens);
   const profile: LaunchProfile = isExl3
     ? {
         id: model.id,
@@ -48,6 +58,7 @@ export function buildProfileCandidate(
         modelDir: path.dirname(model.path),
         modelPath: model.path,
         name: model.name,
+        maxTokens,
       }
     : {
         id: model.id,
@@ -55,6 +66,7 @@ export function buildProfileCandidate(
         modelPath: model.path,
         alias: model.name,
         name: model.name,
+        maxTokens,
       };
   if (model.contextWindow !== undefined) {
     profile.contextWindow = model.contextWindow;
@@ -66,17 +78,15 @@ export function buildProfileCandidate(
 }
 
 /**
- * Normalizes a filesystem path for comparison (resolved, trailing separators
- * removed).
+ * Normalizes a filesystem path for comparison.
  */
 export function normalizeConfigPath(modelPath: string): string {
   return path.resolve(modelPath).replace(/\/+$/, "");
 }
 
 /**
- * Returns true when a launch profile already exists in the config document
- * for the given candidate, matching by profile ID or by normalized
- * modelPath/modelName. Existing profiles are never considered for overwrite.
+ * Returns true when a Launch Profile already exists in the config document
+ * for the given candidate, matching by profile ID, modelPath, modelName, or alias.
  */
 export function isProfilePresent(
   doc: Document,
@@ -86,27 +96,34 @@ export function isProfilePresent(
   if (!(profiles instanceof YAMLMap)) return false;
 
   const { id, profile } = candidate;
-
-  // Match by profile id.
   if (profiles.has(id)) return true;
 
   const targetPath = profile.modelPath
     ? normalizeConfigPath(profile.modelPath)
     : undefined;
-  const targetName = normalizeModelId(profile.alias ?? id);
+  const candidateNames = new Set(
+    [id, profile.alias, profile.modelName]
+      .filter((value): value is string => typeof value === "string" && value.trim() !== "")
+      .map(normalizeModelId),
+  );
 
   for (const item of profiles.items) {
     const map = item.value as YAMLMap | undefined;
     if (!(map instanceof YAMLMap)) continue;
 
-    const modelPath = map.get("modelPath");
-    if (targetPath && typeof modelPath === "string") {
-      if (normalizeConfigPath(modelPath) === targetPath) return true;
+    const existingPath = map.get("modelPath");
+    if (targetPath && typeof existingPath === "string") {
+      if (normalizeConfigPath(existingPath) === targetPath) return true;
     }
 
-    const alias = map.get("alias");
-    if (typeof alias === "string" && normalizeModelId(alias) === targetName) {
-      return true;
+    for (const key of ["alias", "modelName"] as const) {
+      const existingVal = map.get(key);
+      if (
+        typeof existingVal === "string" &&
+        candidateNames.has(normalizeModelId(existingVal))
+      ) {
+        return true;
+      }
     }
   }
 
@@ -115,7 +132,7 @@ export function isProfilePresent(
 
 /**
  * Adds a new profile to the config document's profiles map, creating the map
- * when missing. Does not touch any existing profile.
+ * when missing without touching existing profiles.
  */
 export function addProfile(doc: Document, candidate: ProfileCandidate): void {
   const existing = doc.get("profiles");
@@ -128,9 +145,8 @@ export function addProfile(doc: Document, candidate: ProfileCandidate): void {
 }
 
 /**
- * Writes a (possibly new) config file. When the document was round-tripped
- * from an existing file this preserves all existing profiles and formatting;
- * when creating a fresh config it emits a minimal valid YAML document.
+ * Writes a config file, preserving formatting when round-tripped from an
+ * existing document or emitting clean YAML for a fresh file.
  */
 export async function writeConfig(
   doc: Document | null,
@@ -143,8 +159,8 @@ export async function writeConfig(
 }
 
 /**
- * Resolves the effective models directory: explicit option > existing config
- * value > default `~/.local/share/models`.
+ * Resolves the effective models directory from explicit option, existing config,
+ * or default `~/.local/share/models`.
  */
 export function resolveModelsDir(
   option: string | undefined,
@@ -156,8 +172,7 @@ export function resolveModelsDir(
 }
 
 /**
- * Builds a minimal valid config object for a fresh config file containing
- * only the discovered models as profiles.
+ * Builds a minimal valid config object for a fresh config file.
  */
 export function buildFreshConfig(
   modelsDir: string,
@@ -183,11 +198,4 @@ export function buildFreshConfig(
     profiles,
     modelsDir,
   };
-}
-
-/**
- * Serializes a config object to YAML for a fresh config file.
- */
-export function serializeConfig(config: T3LocalConfig): string {
-  return stringify(config);
 }

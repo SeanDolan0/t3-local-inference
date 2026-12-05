@@ -10,7 +10,11 @@ import {
   type DoctorDeps,
   type SystemctlResult,
 } from "../src/doctor/types.ts";
-import { buildSystemdUnit, T3_LOCAL_SERVICE_UNIT_NAME } from "../src/doctor/systemd.ts";
+import {
+  buildSystemdUnit,
+  defaultServeCommand,
+  T3_LOCAL_SERVICE_UNIT_NAME,
+} from "../src/doctor/systemd.ts";
 import type { T3LocalConfig } from "../src/config.ts";
 
 const VALID_CONFIG_YAML = `
@@ -296,6 +300,47 @@ describe("doctor diagnostics", () => {
     expect(unit).toContain("[Install]");
     expect(unit).toContain("ExecStart=/usr/local/bin/t3-local serve");
     expect(unit).toContain("WantedBy=default.target");
+  });
+
+  test("defaultServeCommand includes serve for compiled binaries", () => {
+    const origArgv1 = process.argv[1];
+    try {
+      process.argv[1] = "/usr/local/bin/t3-local";
+      expect(defaultServeCommand()).toEqual(["/usr/local/bin/t3-local", "serve"]);
+      process.argv[1] = "/$bunfs/root/t3-local";
+      expect(defaultServeCommand()).toEqual([process.execPath, "serve"]);
+    } finally {
+      process.argv[1] = origArgv1!;
+    }
+  });
+
+  test("--fix backs up malformed settings.json before rewriting", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "t3-local-doctor-"));
+    cleanupQueue.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const configPath = path.join(tmpDir, "config.yaml");
+    await Bun.write(configPath, VALID_CONFIG_YAML);
+    const settingsPath = path.join(tmpDir, "settings.json");
+    await Bun.write(settingsPath, "{not valid json");
+    const systemdUnitPath = path.join(tmpDir, "systemd", "t3-local.service");
+    await fs.mkdir(path.dirname(systemdUnitPath), { recursive: true });
+
+    const doctor = makeDoctorDeps({
+      configPath,
+      t3SettingsPath: settingsPath,
+      systemdUnitPath,
+      systemctl: async () => ({
+        ok: true,
+        active: true,
+        enabled: true,
+        stdout: "active\n",
+        stderr: "",
+      }),
+    });
+    const outcome = await runDoctor(doctor, { fix: true });
+    expect(outcome.fixes?.settingsBackupPath).not.toBeNull();
+    const backupText = await fs.readFile(outcome.fixes!.settingsBackupPath!, "utf8");
+    expect(backupText).toBe("{not valid json");
   });
 });
 

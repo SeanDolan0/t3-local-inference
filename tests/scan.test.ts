@@ -11,6 +11,7 @@ import {
 import { scanModels } from "../src/scan/index.ts";
 import { findModels } from "../src/scan/finder.ts";
 import {
+  GgufValueType,
   readGgufHeader,
   extractGgufModelInfo,
   reasoningHint,
@@ -62,24 +63,40 @@ function kv(
   type: number,
   value: unknown,
 ): Buffer {
-  const parts: Buffer[] = [str8(key), Buffer.from([type])];
+  const parts: Buffer[] = [str8(key), u32le(type)];
   switch (type) {
-    case 8: // STRING
+    case GgufValueType.STRING:
       parts.push(str8(String(value)));
       break;
-    case 5: // UINT64
+    case GgufValueType.UINT64:
       parts.push(u64le(Number(value)));
       break;
-    case 3: // INT32
-      {
-        const b = Buffer.alloc(4);
-        b.writeInt32LE(Number(value));
-        parts.push(b);
-      }
+    case GgufValueType.UINT32:
+      parts.push(u32le(Number(value)));
       break;
-    case 7: // BOOL
+    case GgufValueType.INT32: {
+      const b = Buffer.alloc(4);
+      b.writeInt32LE(Number(value));
+      parts.push(b);
+      break;
+    }
+    case GgufValueType.BOOL:
       parts.push(Buffer.from([value ? 1 : 0]));
       break;
+    case GgufValueType.ARRAY: {
+      const arr = value as { elementType: number; items: unknown[] };
+      parts.push(u32le(arr.elementType), u64le(arr.items.length));
+      for (const item of arr.items) {
+        if (arr.elementType === GgufValueType.STRING) {
+          parts.push(str8(String(item)));
+        } else if (arr.elementType === GgufValueType.UINT32) {
+          parts.push(u32le(Number(item)));
+        } else {
+          throw new Error(`unsupported test array elementType ${arr.elementType}`);
+        }
+      }
+      break;
+    }
     default:
       throw new Error(`unsupported test value type ${type}`);
   }
@@ -116,12 +133,12 @@ async function writeGgufFile(
 }
 
 const COMMON_KV: Array<[string, number, unknown]> = [
-  ["general.name", 8, "Qwen3-8B"],
-  ["general.architecture", 8, "llama"],
-  ["llama.context_length", 5, 131072],
+  ["general.name", GgufValueType.STRING, "Qwen3-8B"],
+  ["general.architecture", GgufValueType.STRING, "llama"],
+  ["llama.context_length", GgufValueType.UINT32, 131072],
   [
     "tokenizer.chat_template",
-    8,
+    GgufValueType.STRING,
     "{% if messages[0]['role'] == 'system' %}## thinking\n{% endif %}",
   ],
 ];
@@ -152,9 +169,9 @@ describe("GGUF header reader", () => {
     const dir = await tmpDir();
     track(dir);
     const filePath = await writeGgufFile(dir, "model.gguf", 3, [
-      ["general.name", 8, "Llama-3.1-8B"],
-      ["general.architecture", 8, "llama"],
-      ["llama.context_length", 5, 8192],
+      ["general.name", GgufValueType.STRING, "Llama-3.1-8B"],
+      ["general.architecture", GgufValueType.STRING, "llama"],
+      ["llama.context_length", GgufValueType.UINT64, 8192],
     ]);
 
     const metadata = await readGgufHeader(filePath);
@@ -256,6 +273,7 @@ describe("EXL3 / HF config reader", () => {
     const info = await readHfConfig(dir);
     expect(info).toEqual({
       contextLength: undefined,
+      maxTokens: undefined,
       architecture: undefined,
       modelType: undefined,
       quantization: undefined,
@@ -575,9 +593,9 @@ profiles:
     const dir = await tmpDir();
     track(dir);
     await writeGgufFile(dir, "fresh.gguf", 2, [
-      ["general.name", 8, "Fresh Model"],
-      ["general.architecture", 8, "llama"],
-      ["llama.context_length", 5, 4096],
+      ["general.name", GgufValueType.STRING, "Fresh Model"],
+      ["general.architecture", GgufValueType.STRING, "llama"],
+      ["llama.context_length", GgufValueType.UINT32, 4096],
     ]);
 
     const cfgPath = path.join(dir, "config.yaml");
@@ -684,5 +702,82 @@ describe("CLI scan command", () => {
     const content = await fs.readFile(cfgPath, "utf8");
     expect(content).toContain("write-me:");
     expect(logs.join("\n")).toContain("wrote=true");
+  });
+
+  test("streams past >1 MiB tokenizer arrays in GGUF v3 to read chat_template", async () => {
+    const dir = await tmpDir();
+    track(dir);
+    const bigTokens = Array.from({ length: 40_000 }, (_, i) => `token_${i.toString().padStart(6, "0")}_padding_bytes`);
+    const filePath = await writeGgufFile(dir, "large-vocab.gguf", 3, [
+      ["general.architecture", GgufValueType.STRING, "qwen4exp"],
+      ["general.name", GgufValueType.STRING, "Qwen4-Large-Vocab"],
+      ["qwen4exp.context_length", GgufValueType.UINT32, 262144],
+      [
+        "tokenizer.ggml.tokens",
+        GgufValueType.ARRAY,
+        { elementType: GgufValueType.STRING, items: bigTokens },
+      ],
+      [
+        "tokenizer.chat_template",
+        GgufValueType.STRING,
+        "{% if enable_thinking %}<think>{% endif %}",
+      ],
+    ]);
+
+    const stat = await fs.stat(filePath);
+    expect(stat.size).toBeGreaterThan(1_048_576);
+
+    const metadata = await readGgufHeader(filePath);
+    const info = extractGgufModelInfo(metadata);
+    expect(info.name).toBe("Qwen4-Large-Vocab");
+    expect(info.architecture).toBe("qwen4exp");
+    expect(info.contextLength).toBe(262144);
+    expect(info.reasoning).toBe(true);
+  });
+
+  test("extracts EXL3 text_config context, tokenizer_config reasoning, maxTokens, and skips existing modelName profiles", async () => {
+    const dir = await tmpDir();
+    track(dir);
+    const exl3Dir = path.join(dir, "Qwen4-35B-exl3");
+    await fs.mkdir(exl3Dir, { recursive: true });
+    await fs.writeFile(
+      path.join(exl3Dir, "config.json"),
+      JSON.stringify({
+        architectures: ["Qwen4MoeForConditionalGeneration"],
+        model_type: "qwen4_moe",
+        text_config: { max_position_embeddings: 262144 },
+        quantization_config: { quant_method: "exl3" },
+      }),
+    );
+    await fs.writeFile(
+      path.join(exl3Dir, "tokenizer_config.json"),
+      JSON.stringify({ chat_template: "{% if enable_thinking %}<think>{% endif %}" }),
+    );
+    await fs.writeFile(path.join(exl3Dir, "model.safetensors"), "");
+
+    const cfgPath = path.join(dir, "config.yaml");
+    const first = await scanModels({ configPath: cfgPath, modelsDir: dir });
+    expect(first.added).toHaveLength(1);
+    const loaded = await loadConfig(cfgPath);
+    const profile = loaded.profiles["qwen4-35b-exl3"]!;
+    expect(profile.server).toBe("tabby-api");
+    expect(profile.contextWindow).toBe(262144);
+    expect(profile.maxTokens).toBe(32768);
+    expect(profile.reasoning).toBe(true);
+
+    // An existing profile matched only by modelName (without modelPath) must not duplicate.
+    await fs.writeFile(
+      cfgPath,
+      `
+profiles:
+  custom-qwen4:
+    server: tabby-api
+    modelName: Qwen4-35B-exl3
+    maxSeqLen: 131072
+`,
+    );
+    const rescan = await scanModels({ configPath: cfgPath, modelsDir: dir });
+    expect(rescan.added).toHaveLength(0);
+    expect(rescan.skipped).toHaveLength(1);
   });
 });

@@ -34,7 +34,6 @@ export interface SyncWriterContext {
  */
 export interface HarnessWriter {
   readonly target: HarnessTarget;
-  readonly displayName: string;
   path(paths: SyncPaths): string;
   render(
     existingContent: string | null,

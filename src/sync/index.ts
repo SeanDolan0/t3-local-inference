@@ -116,11 +116,3 @@ export async function syncHarnesses(
 
   return results;
 }
-
-/** Convenience wrapper matching the common library use case. */
-export function syncConfig(
-  config: T3LocalConfig,
-  options: Omit<SyncOptions, "config"> = {},
-): Promise<SyncResult[]> {
-  return syncHarnesses({ ...options, config });
-}

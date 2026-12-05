@@ -8,7 +8,7 @@ import {
   type ServerSpawner,
 } from "../adapters/inference-server.ts";
 
-export type SlotState = "cold" | "starting" | "ready" | "stopping";
+export type SlotState = "cold" | "starting" | "ready" | "stopping" | "unhealthy";
 
 export interface SlotLease {
   readonly profileId: string;
@@ -27,6 +27,7 @@ export interface SlotStatus {
   idleTimeoutMs: number;
   /** Milliseconds until the idle auto-unload fires, or null when no timer is scheduled. */
   idleRemainingMs: number | null;
+  lastActivityAt: number | null;
 }
 
 export interface SlotCoordinatorOptions {
@@ -225,6 +226,8 @@ export class SlotCoordinator {
   private runtimePinned = false;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleDeadline: number | null = null;
+  private lastActivityAt: number | null = null;
+  private unhealthy = false;
   private shuttingDown = false;
   private transition: TransitionState | null = null;
   private readonly waitQueue: Waiter[] = [];
@@ -243,6 +246,7 @@ export class SlotCoordinator {
 
   get state(): SlotState {
     if (this.transition) return this.transition.kind;
+    if (this.unhealthy) return "unhealthy";
     if (this.activeSpec) return "ready";
     return "cold";
   }
@@ -269,6 +273,7 @@ export class SlotCoordinator {
         this.idleDeadline === null
           ? null
           : Math.max(0, this.idleDeadline - Date.now()),
+      lastActivityAt: this.lastActivityAt,
     };
   }
 
@@ -301,6 +306,7 @@ export class SlotCoordinator {
       this.inFlight === 0 &&
       !this.activeProcess
     ) {
+      this.unhealthy = false;
       this.clearIdleTimer();
       return Promise.resolve();
     }
@@ -355,6 +361,7 @@ export class SlotCoordinator {
       this.activeSpec
     ) {
       this.clearIdleTimer();
+      this.lastActivityAt = Date.now();
       if (kind === "acquire") {
         return Promise.resolve(
           this.createLease(this.activeProfile.id, this.activeSpec),
@@ -434,6 +441,7 @@ export class SlotCoordinator {
 
   private createLease(profileId: string, spec: LaunchSpec): SlotLease {
     this.inFlight += 1;
+    this.lastActivityAt = Date.now();
     let released = false;
     return {
       profileId,
@@ -441,6 +449,7 @@ export class SlotCoordinator {
       release: () => {
         if (released) return;
         released = true;
+        this.lastActivityAt = Date.now();
         if (this.inFlight > 0) {
           this.inFlight -= 1;
         }
@@ -460,20 +469,20 @@ export class SlotCoordinator {
     this.idleDeadline = null;
   }
 
-  private scheduleIdleTimerIfNeeded(): void {
-    if (
-      this.shuttingDown ||
-      this.inFlight > 0 ||
-      this.isPinned() ||
-      this.idleTimeoutMs <= 0 ||
-      this.transition !== null ||
-      this.waitQueue.length > 0 ||
-      !this.activeProcess
-    ) {
-      return;
-    }
+  private canScheduleIdleUnload(): boolean {
+    return (
+      !this.shuttingDown &&
+      this.inFlight === 0 &&
+      !this.isPinned() &&
+      this.idleTimeoutMs > 0 &&
+      this.transition === null &&
+      this.waitQueue.length === 0 &&
+      this.activeProcess !== null
+    );
+  }
 
-    if (this.idleTimer !== null) {
+  private scheduleIdleTimerIfNeeded(): void {
+    if (!this.canScheduleIdleUnload() || this.idleTimer !== null) {
       return;
     }
 
@@ -481,14 +490,7 @@ export class SlotCoordinator {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       this.idleDeadline = null;
-      if (
-        this.shuttingDown ||
-        this.inFlight > 0 ||
-        this.isPinned() ||
-        this.transition !== null ||
-        this.waitQueue.length > 0 ||
-        !this.activeProcess
-      ) {
+      if (!this.canScheduleIdleUnload()) {
         return;
       }
       void this.startUnloadTransition().catch(() => {});
@@ -602,6 +604,7 @@ export class SlotCoordinator {
     initialAcquirers: SlotAcquirer[],
   ): void {
     this.clearIdleTimer();
+    this.unhealthy = false;
     const abortController = new AbortController();
     const transition: TransitionState = {
       kind: this.activeProcess ? "stopping" : "starting",
@@ -637,13 +640,16 @@ export class SlotCoordinator {
         this.activeProfile = profile;
         this.activeSpec = spec;
         this.activeProcess = proc;
+        this.unhealthy = false;
+        this.lastActivityAt = Date.now();
 
-        // Clear active state if the child process dies unexpectedly later.
+        // Mark unhealthy if the active Inference Server process exits unexpectedly.
         void proc.exited.then(() => {
           if (this.activeProcess === proc) {
             this.activeProfile = null;
             this.activeSpec = null;
             this.activeProcess = null;
+            this.unhealthy = !this.shuttingDown;
             this.clearIdleTimer();
             if (!this.transition && !this.shuttingDown) {
               this.processQueue();
@@ -664,6 +670,7 @@ export class SlotCoordinator {
         }
       } catch (error) {
         this.transition = null;
+        this.unhealthy = !this.shuttingDown;
         for (const acquirer of transition.acquirers) {
           acquirer.reject(error);
         }

@@ -33,8 +33,11 @@ async function createTimestampedBackup(
 async function fixT3Settings(
   deps: DoctorDeps,
 ): Promise<{ backupPath: string | null; updated: boolean }> {
+  const fileExists = await Bun.file(deps.t3SettingsPath).exists();
+  const backupPath = fileExists
+    ? await createTimestampedBackup(deps.t3SettingsPath)
+    : null;
   const existing = await readSettingsRecord(deps.t3SettingsPath);
-  const backupPath = existing ? await createTimestampedBackup(deps.t3SettingsPath) : null;
 
   const providerInstances: Record<string, unknown> = {
     ...((existing?.providerInstances as Record<string, unknown> | undefined) ?? {}),

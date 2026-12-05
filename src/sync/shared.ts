@@ -92,3 +92,55 @@ export function readObjectProperty(
 export function stringifyJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
+
+/**
+ * Shared model and provider builder for Pi and Oh My Pi (`models.json` / `models.yml`).
+ */
+export function buildOpenAiCompatModel(
+  profile: LaunchProfile,
+  providerLevelApi: string,
+  extraFields: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const model: Record<string, unknown> = {
+    id: profile.id,
+    name: profileDisplayName(profile),
+    reasoning: profile.reasoning ?? false,
+    ...extraFields,
+    input: profileInput(profile),
+  };
+
+  if (profile.api !== undefined && profile.api !== providerLevelApi) {
+    model.api = profile.api;
+  }
+  if (profile.contextWindow !== undefined) {
+    model.contextWindow = profile.contextWindow;
+  }
+  if (profile.maxTokens !== undefined) {
+    model.maxTokens = profile.maxTokens;
+  }
+
+  const compat = definedCompat(profile.compat);
+  if (compat) model.compat = compat;
+
+  model.cost = profileCost();
+  return model;
+}
+
+export function buildOpenAiCompatProvider(
+  config: T3LocalConfig,
+  baseUrl: string,
+  buildModel: (
+    profile: LaunchProfile,
+    providerLevelApi: string,
+  ) => Record<string, unknown>,
+) {
+  const api = providerApi(config);
+  return {
+    baseUrl,
+    api,
+    apiKey: MANAGED_API_KEY,
+    models: Object.values(config.profiles).map((profile) =>
+      buildModel(profile, api),
+    ),
+  };
+}

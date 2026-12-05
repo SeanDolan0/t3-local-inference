@@ -1,13 +1,9 @@
-import type { LaunchProfile, T3LocalConfig } from "../config.ts";
+import type { T3LocalConfig } from "../config.ts";
 import {
-  definedCompat,
-  MANAGED_API_KEY,
+  buildOpenAiCompatModel,
+  buildOpenAiCompatProvider,
   MANAGED_PROVIDER_ID,
   parseJsonObject,
-  profileCost,
-  profileDisplayName,
-  profileInput,
-  providerApi,
   readObjectProperty,
   stringifyJson,
 } from "./shared.ts";
@@ -17,50 +13,14 @@ import type {
   SyncWriterContext,
 } from "./types.ts";
 
-/** Pi model entries carry static metadata so `--no-extensions` tasks work. */
-function buildPiModel(
-  profile: LaunchProfile,
-  providerLevelApi: string,
-): Record<string, unknown> {
-  const model: Record<string, unknown> = {
-    id: profile.id,
-    name: profileDisplayName(profile),
-    reasoning: profile.reasoning ?? false,
-    input: profileInput(profile),
-  };
-
-  if (profile.api !== undefined && profile.api !== providerLevelApi) {
-    model.api = profile.api;
-  }
-  if (profile.contextWindow !== undefined) {
-    model.contextWindow = profile.contextWindow;
-  }
-  if (profile.maxTokens !== undefined) {
-    model.maxTokens = profile.maxTokens;
-  }
-
-  const compat = definedCompat(profile.compat);
-  if (compat) model.compat = compat;
-
-  model.cost = profileCost();
-  return model;
-}
-
 export function buildPiProvider(config: T3LocalConfig, baseUrl: string) {
-  const api = providerApi(config);
-  return {
-    baseUrl,
-    api,
-    apiKey: MANAGED_API_KEY,
-    models: Object.values(config.profiles).map((profile) =>
-      buildPiModel(profile, api),
-    ),
-  };
+  return buildOpenAiCompatProvider(config, baseUrl, (profile, api) =>
+    buildOpenAiCompatModel(profile, api),
+  );
 }
 
 export const piWriter: HarnessWriter = {
   target: "pi",
-  displayName: "Pi",
   path(paths: SyncPaths) {
     return paths.pi;
   },

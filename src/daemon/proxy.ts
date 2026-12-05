@@ -1,5 +1,5 @@
 import type { Server } from "bun";
-import { ConfigError, type T3LocalConfig } from "../config.ts";
+import { ConfigError, type LaunchProfile, type T3LocalConfig } from "../config.ts";
 import type { ServerSpawner } from "../adapters/inference-server.ts";
 import {
   InferenceStartupError,
@@ -76,9 +76,9 @@ function buildControlStatusPayload(
   };
 }
 
-async function readJsonObject(
+async function readJsonBody(
   request: Request,
-): Promise<Record<string, unknown> | Response> {
+): Promise<{ rawBody: string; body: Record<string, unknown> } | Response> {
   const rawBody = await request.text();
   let parsedBody: unknown;
   try {
@@ -105,7 +105,36 @@ async function readJsonObject(
     );
   }
 
-  return parsedBody as Record<string, unknown>;
+  return { rawBody, body: parsedBody as Record<string, unknown> };
+}
+
+function resolveProfileFromBody(
+  body: Record<string, unknown>,
+  config: T3LocalConfig,
+): LaunchProfile | Response {
+  const modelId = body.model;
+  if (typeof modelId !== "string" || modelId.trim() === "") {
+    return openAiErrorResponse(
+      400,
+      "Missing required 'model' field",
+      "invalid_request_error",
+      "missing_model",
+      "model",
+    );
+  }
+
+  const profile = config.profiles[modelId];
+  if (!profile) {
+    return openAiErrorResponse(
+      404,
+      `Unknown model '${modelId}'. Check your t3-local Launch Profiles.`,
+      "invalid_request_error",
+      "model_not_found",
+      "model",
+    );
+  }
+
+  return profile;
 }
 
 function controlStartupErrorResponse(
@@ -137,35 +166,16 @@ async function handleControlLoad(
   config: T3LocalConfig,
   coordinator: SlotCoordinator,
 ): Promise<Response> {
-  const body = await readJsonObject(request);
-  if (body instanceof Response) return body;
+  const parsed = await readJsonBody(request);
+  if (parsed instanceof Response) return parsed;
 
-  const modelId = body.model;
-  if (typeof modelId !== "string" || modelId.trim() === "") {
-    return openAiErrorResponse(
-      400,
-      "Missing required 'model' field",
-      "invalid_request_error",
-      "missing_model",
-      "model",
-    );
-  }
-
-  const profile = config.profiles[modelId];
-  if (!profile) {
-    return openAiErrorResponse(
-      404,
-      `Unknown model '${modelId}'. Check your t3-local Launch Profiles.`,
-      "invalid_request_error",
-      "model_not_found",
-      "model",
-    );
-  }
+  const profile = resolveProfileFromBody(parsed.body, config);
+  if (profile instanceof Response) return profile;
 
   try {
     await coordinator.load(profile);
   } catch (error) {
-    return controlStartupErrorResponse(error, modelId);
+    return controlStartupErrorResponse(error, profile.id);
   }
 
   return Response.json(buildControlStatusPayload(config, coordinator));
@@ -192,10 +202,10 @@ async function handleControlPin(
   config: T3LocalConfig,
   coordinator: SlotCoordinator,
 ): Promise<Response> {
-  const body = await readJsonObject(request);
-  if (body instanceof Response) return body;
+  const parsed = await readJsonBody(request);
+  if (parsed instanceof Response) return parsed;
 
-  const pinned = body.pinned;
+  const pinned = parsed.body.pinned;
   if (typeof pinned !== "boolean") {
     return openAiErrorResponse(
       400,
@@ -274,53 +284,14 @@ async function handleChatCompletions(
   coordinator: SlotCoordinator,
   fetchImpl: typeof fetch,
 ): Promise<Response> {
-  const rawBody = await request.text();
-  let parsedBody: unknown;
-  try {
-    parsedBody = JSON.parse(rawBody);
-  } catch {
-    return openAiErrorResponse(
-      400,
-      "Request body must be valid JSON",
-      "invalid_request_error",
-      "invalid_json",
-    );
-  }
+  const parsed = await readJsonBody(request);
+  if (parsed instanceof Response) return parsed;
 
-  if (
-    typeof parsedBody !== "object" ||
-    parsedBody === null ||
-    Array.isArray(parsedBody)
-  ) {
-    return openAiErrorResponse(
-      400,
-      "Request body must be a JSON object",
-      "invalid_request_error",
-      "invalid_request",
-    );
-  }
+  const profile = resolveProfileFromBody(parsed.body, config);
+  if (profile instanceof Response) return profile;
 
-  const modelId = (parsedBody as Record<string, unknown>).model;
-  if (typeof modelId !== "string" || modelId.trim() === "") {
-    return openAiErrorResponse(
-      400,
-      "Missing required 'model' field",
-      "invalid_request_error",
-      "missing_model",
-      "model",
-    );
-  }
-
-  const profile = config.profiles[modelId];
-  if (!profile) {
-    return openAiErrorResponse(
-      404,
-      `Unknown model '${modelId}'. Check your t3-local Launch Profiles.`,
-      "invalid_request_error",
-      "model_not_found",
-      "model",
-    );
-  }
+  const rawBody = parsed.rawBody;
+  const modelId = profile.id;
 
   let lease: SlotLease;
   try {

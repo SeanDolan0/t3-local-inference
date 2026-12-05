@@ -132,7 +132,7 @@ async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
     return check(
       "t3-settings",
       "warn",
-      `T3 Code settings file not found or unreadable at ${deps.t3SettingsPath}. Run 't3-local doctor --fix' to enable local providers.`,
+      `T3 Code settings file not found or unreadable at ${deps.t3SettingsPath}. Run 't3-local doctor --fix' to enable Agent Harnesses.`,
     );
   }
 
@@ -146,7 +146,7 @@ async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
     return check(
       "t3-settings",
       "warn",
-      `T3 Code settings at ${deps.t3SettingsPath} are not valid JSON. Run 't3-local doctor --fix' to rewrite them with local provider enablement.`,
+      `T3 Code settings at ${deps.t3SettingsPath} are not valid JSON. Run 't3-local doctor --fix' to rewrite them with Agent Harness enablement.`,
     );
   }
 
@@ -174,7 +174,7 @@ async function checkT3Settings(deps: DoctorDeps): Promise<DoctorCheck> {
     return check(
       "t3-settings",
       "warn",
-      `T3 Code provider settings need attention: ${problems.join("; ")}. Run 't3-local doctor --fix' to enable local providers.`,
+      `T3 Code provider settings need attention: ${problems.join("; ")}. Run 't3-local doctor --fix' to enable Agent Harnesses.`,
     );
   }
 

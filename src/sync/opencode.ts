@@ -51,7 +51,6 @@ export function buildOpenCodeProvider(config: T3LocalConfig, baseUrl: string) {
 
 export const openCodeWriter: HarnessWriter = {
   target: "opencode",
-  displayName: "OpenCode",
   path(paths: SyncPaths) {
     return paths.opencode;
   },
