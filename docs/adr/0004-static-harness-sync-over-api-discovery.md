@@ -1,0 +1,3 @@
+# Sync static model capabilities to harness configs instead of API discovery
+
+T3 Code runs Pi with `--no-extensions` for background text generation and thread forks, and OpenCode custom providers read static `models` maps by default. Rather than relying on custom `/v1/models` capability extensions or harness discovery plugins, `t3-local sync` will write full capability and compatibility metadata directly into each Agent Harness config file, while the Proxy Daemon serves a standard OpenAI `/v1/models` list. This guarantees every T3 Code flow works with zero external harness plugins, at the cost of running `sync` when Launch Profiles change.
