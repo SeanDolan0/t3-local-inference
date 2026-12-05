@@ -1,5 +1,6 @@
 import type { InferenceServerKind, LaunchProfile, T3LocalConfig } from "../config.ts";
 import { llamaServerAdapter } from "./llama-server.ts";
+import { tabbyApiAdapter } from "./tabby-api.ts";
 
 export interface LaunchSpec {
   command: string[];
@@ -44,6 +45,7 @@ export const defaultServerSpawner: ServerSpawner = (spec) => {
 
 const ADAPTERS: Record<InferenceServerKind, InferenceServerAdapter> = {
   "llama-server": llamaServerAdapter,
+  "tabby-api": tabbyApiAdapter,
 };
 
 /**

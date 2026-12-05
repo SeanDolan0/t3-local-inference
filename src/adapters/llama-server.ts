@@ -15,6 +15,11 @@ function appendFlag(args: string[], flag: string, value: FlagValue): void {
 export const llamaServerAdapter: InferenceServerAdapter = {
   buildLaunchSpec(profile: LaunchProfile, config: T3LocalConfig): LaunchSpec {
     const serverCfg = config.servers.llamaServer;
+    if (!profile.modelPath) {
+      throw new Error(
+        `Launch Profile '${profile.id}' requires modelPath for llama-server`,
+      );
+    }
     const args: string[] = [
       serverCfg.binaryPath,
       "-m",

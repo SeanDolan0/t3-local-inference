@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 
-export type InferenceServerKind = "llama-server";
+export type InferenceServerKind = "llama-server" | "tabby-api";
 
 export interface DaemonConfig {
   host: string;
@@ -15,10 +15,29 @@ export interface LlamaServerBinaryConfig {
   port: number;
 }
 
+export interface TabbyApiServerConfig {
+  pythonPath: string;
+  entryScript: string;
+  workingDir: string;
+  host: string;
+  port: number;
+  modelDir?: string;
+}
+
+/** Defaults used when `servers.tabbyApi` is omitted from the master config. */
+export const TABBY_API_DEFAULTS: Readonly<TabbyApiServerConfig> = {
+  pythonPath: "/home/seand/.local/opt/exllamav3-venv/bin/python",
+  entryScript: "main.py",
+  workingDir: "/home/seand/.local/opt/tabbyAPI",
+  host: "127.0.0.1",
+  port: 11437,
+};
+
 export interface LaunchProfile {
   id: string;
   server: InferenceServerKind;
-  modelPath: string;
+  /** Required for llama-server; optional for tabby-api when modelName is set. */
+  modelPath?: string;
   alias?: string;
   contextWindow?: number;
   maxTokens?: number;
@@ -40,12 +59,34 @@ export interface LaunchProfile {
   topK?: number;
   minP?: number;
   extraArgs?: string[];
+
+  // tabby-api / EXL3 fields
+  modelName?: string;
+  modelDir?: string;
+  backend?: string;
+  maxSeqLen?: number;
+  cacheSize?: number;
+  cacheMode?: string;
+  maxBatchSize?: number;
+  gpuSplitAuto?: boolean;
+  autosplitReserve?: number[];
+  cpuMoeSplitExperts?: number;
+  cpuMoeThreads?: number;
+  cpuMoePinnedArena?: boolean;
+  ngramRam?: boolean;
+  chunkSize?: number;
+  outputChunking?: boolean;
+  warmup?: boolean;
+  reasoning?: boolean;
+  toolFormat?: string;
+  disableAuth?: boolean;
 }
 
 export interface T3LocalConfig {
   daemon: DaemonConfig;
   servers: {
     llamaServer: LlamaServerBinaryConfig;
+    tabbyApi?: TabbyApiServerConfig;
   };
   profiles: Record<string, LaunchProfile>;
 }
@@ -160,6 +201,22 @@ function readOptionalStringArray(
   return [...value];
 }
 
+function readOptionalNumberArray(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+): number[] | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => typeof item !== "number" || !Number.isFinite(item))
+  ) {
+    throw new ConfigError(`${label}.${key} must be an array of finite numbers`);
+  }
+  return [...value];
+}
+
 function parseFlashAttn(
   raw: Record<string, unknown>,
   label: string,
@@ -174,16 +231,31 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
   const label = `profiles.${id}`;
   const raw = asRecord(rawValue, label);
   const server = readRequiredString(raw, "server", label);
-  if (server !== "llama-server") {
+  if (server !== "llama-server" && server !== "tabby-api") {
     throw new ConfigError(
-      `${label}.server "${server}" is unsupported; expected "llama-server"`,
+      `${label}.server "${server}" is unsupported; expected "llama-server" or "tabby-api"`,
+    );
+  }
+
+  const modelPath = readOptionalString(raw, "modelPath", label);
+  const modelName = readOptionalString(raw, "modelName", label);
+  if (server === "llama-server" && modelPath === undefined) {
+    throw new ConfigError(`${label}.modelPath is required for llama-server`);
+  }
+  if (
+    server === "tabby-api" &&
+    modelPath === undefined &&
+    modelName === undefined
+  ) {
+    throw new ConfigError(
+      `${label}.modelName or ${label}.modelPath is required for tabby-api`,
     );
   }
 
   return {
     id,
     server,
-    modelPath: readRequiredString(raw, "modelPath", label),
+    modelPath,
     alias: readOptionalString(raw, "alias", label),
     contextWindow: readOptionalNumber(raw, "contextWindow", label),
     maxTokens: readOptionalNumber(raw, "maxTokens", label),
@@ -205,6 +277,25 @@ function parseLaunchProfile(id: string, rawValue: unknown): LaunchProfile {
     topK: readOptionalNumber(raw, "topK", label),
     minP: readOptionalNumber(raw, "minP", label),
     extraArgs: readOptionalStringArray(raw, "extraArgs", label),
+    modelName,
+    modelDir: readOptionalString(raw, "modelDir", label),
+    backend: readOptionalString(raw, "backend", label),
+    maxSeqLen: readOptionalNumber(raw, "maxSeqLen", label),
+    cacheSize: readOptionalNumber(raw, "cacheSize", label),
+    cacheMode: readOptionalString(raw, "cacheMode", label),
+    maxBatchSize: readOptionalNumber(raw, "maxBatchSize", label),
+    gpuSplitAuto: readOptionalBoolean(raw, "gpuSplitAuto", label),
+    autosplitReserve: readOptionalNumberArray(raw, "autosplitReserve", label),
+    cpuMoeSplitExperts: readOptionalNumber(raw, "cpuMoeSplitExperts", label),
+    cpuMoeThreads: readOptionalNumber(raw, "cpuMoeThreads", label),
+    cpuMoePinnedArena: readOptionalBoolean(raw, "cpuMoePinnedArena", label),
+    ngramRam: readOptionalBoolean(raw, "ngramRam", label),
+    chunkSize: readOptionalNumber(raw, "chunkSize", label),
+    outputChunking: readOptionalBoolean(raw, "outputChunking", label),
+    warmup: readOptionalBoolean(raw, "warmup", label),
+    reasoning: readOptionalBoolean(raw, "reasoning", label),
+    toolFormat: readOptionalString(raw, "toolFormat", label),
+    disableAuth: readOptionalBoolean(raw, "disableAuth", label),
   };
 }
 
@@ -253,6 +344,28 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
     port: readPort(llamaRaw, "port", 11436, "servers.llamaServer"),
   };
 
+  const tabbyRaw =
+    serversRaw.tabbyApi === undefined
+      ? {}
+      : asRecord(serversRaw.tabbyApi, "servers.tabbyApi");
+
+  const tabbyApi: TabbyApiServerConfig = {
+    pythonPath:
+      readOptionalString(tabbyRaw, "pythonPath", "servers.tabbyApi") ??
+      TABBY_API_DEFAULTS.pythonPath,
+    entryScript:
+      readOptionalString(tabbyRaw, "entryScript", "servers.tabbyApi") ??
+      TABBY_API_DEFAULTS.entryScript,
+    workingDir:
+      readOptionalString(tabbyRaw, "workingDir", "servers.tabbyApi") ??
+      TABBY_API_DEFAULTS.workingDir,
+    host:
+      readOptionalString(tabbyRaw, "host", "servers.tabbyApi") ??
+      TABBY_API_DEFAULTS.host,
+    port: readPort(tabbyRaw, "port", TABBY_API_DEFAULTS.port, "servers.tabbyApi"),
+    modelDir: readOptionalString(tabbyRaw, "modelDir", "servers.tabbyApi"),
+  };
+
   const profilesRaw = asRecord(root.profiles, "profiles");
   const profiles: Record<string, LaunchProfile> = {};
   for (const [id, profileValue] of Object.entries(profilesRaw)) {
@@ -268,7 +381,7 @@ export function parseConfigYaml(rawYaml: string): T3LocalConfig {
 
   return {
     daemon,
-    servers: { llamaServer },
+    servers: { llamaServer, tabbyApi },
     profiles,
   };
 }
