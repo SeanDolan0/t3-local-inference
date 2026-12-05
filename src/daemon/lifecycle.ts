@@ -25,6 +25,8 @@ export interface SlotStatus {
   pinned: boolean;
   runtimePinned: boolean;
   idleTimeoutMs: number;
+  /** Milliseconds until the idle auto-unload fires, or null when no timer is scheduled. */
+  idleRemainingMs: number | null;
 }
 
 export interface SlotCoordinatorOptions {
@@ -222,6 +224,7 @@ export class SlotCoordinator {
   private inFlight = 0;
   private runtimePinned = false;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleDeadline: number | null = null;
   private shuttingDown = false;
   private transition: TransitionState | null = null;
   private readonly waitQueue: Waiter[] = [];
@@ -262,6 +265,10 @@ export class SlotCoordinator {
       pinned: this.isPinned(),
       runtimePinned: this.runtimePinned,
       idleTimeoutMs: this.idleTimeoutMs,
+      idleRemainingMs:
+        this.idleDeadline === null
+          ? null
+          : Math.max(0, this.idleDeadline - Date.now()),
     };
   }
 
@@ -450,6 +457,7 @@ export class SlotCoordinator {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    this.idleDeadline = null;
   }
 
   private scheduleIdleTimerIfNeeded(): void {
@@ -469,8 +477,10 @@ export class SlotCoordinator {
       return;
     }
 
+    this.idleDeadline = Date.now() + this.idleTimeoutMs;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
+      this.idleDeadline = null;
       if (
         this.shuttingDown ||
         this.inFlight > 0 ||
